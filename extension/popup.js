@@ -64,11 +64,43 @@ function isDashboardSelfTab(tab, serverUrl) {
 }
 
 async function scanCurrentWindow() {
+  const serverUrl = document.getElementById("server-url").value.replace(/\/$/, "");
+
+  // Drain any pending tab close/reopen actions queued from the Dashboard
+  try {
+    const actResp = await fetch(`${serverUrl}/api/pending-tab-actions`, { credentials: "include" });
+    if (actResp.ok) {
+      const actData = await actResp.json();
+      if (actData && Array.isArray(actData.actions) && actData.actions.length > 0) {
+        const allBrowserTabs = await chrome.tabs.query({});
+        for (const act of actData.actions) {
+          if (act.action === "CLOSE_TABS" && Array.isArray(act.tabs)) {
+            for (const item of act.tabs) {
+              const target =
+                allBrowserTabs.find((t) => item.chromeTabId && t.id === Number(item.chromeTabId)) ||
+                allBrowserTabs.find((t) => item.url && t.url && t.url.split("#")[0] === item.url.split("#")[0]) ||
+                allBrowserTabs.find((t) => item.title && t.title === item.title);
+              if (target && target.id) {
+                try { await chrome.tabs.remove(target.id); } catch (e) {}
+              }
+            }
+          } else if (act.action === "REOPEN_TABS" && Array.isArray(act.tabs)) {
+            for (let i = 0; i < act.tabs.length; i++) {
+              const u = act.tabs[i].url;
+              if (u && (u.startsWith("http://") || u.startsWith("https://"))) {
+                try { await chrome.tabs.create({ url: u, active: i === 0 }); } catch (e) {}
+              }
+            }
+          }
+        }
+      }
+    }
+  } catch (e) {}
+
   const win = await chrome.windows.getCurrent();
   currentWindowId = win.id;
   document.getElementById("window-badge").textContent = `Window #${win.id}`;
 
-  const serverUrl = document.getElementById("server-url").value.replace(/\/$/, "");
   const allTabs = await chrome.tabs.query({ currentWindow: true });
 
   // Filter out the dashboard tab itself ONLY if there are other tabs open in this window
@@ -170,6 +202,8 @@ async function freezeCurrentWindow() {
 
       enrichedTabs.push({
         id: `win${currentWindowId}-tab-${i + 1}`,
+        chromeTabId: tab.id,
+        chromeWindowId: tab.windowId || currentWindowId,
         tabIndex: i + 1,
         title: tab.title || tab.url || `Tab #${i + 1}`,
         url: tab.url || "",

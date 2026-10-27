@@ -1,4 +1,4 @@
-# Tools for Previously On... Google ADK Multi-Agent System (100% Real Browser Window Capture)
+# Tools for Previously On... Google ADK Multi-Agent System (Concise Personal Assistant & 3-Stack Tab Triage)
 import base64
 import json
 import os
@@ -57,6 +57,31 @@ def clear_all_episodes() -> dict[str, Any]:
     return {"success": True, "episodes": []}
 
 
+def remove_tabs_from_episode(episode_id: str, tab_ids: list[str]) -> dict[str, Any]:
+    """Removes closed tabs from a saved episode checkpoint."""
+    episodes = _load_saved_checkpoints()
+    remove_set = set(tab_ids or [])
+    updated_ep = None
+    for ep in episodes:
+        if ep.get("id") == episode_id:
+            ep["tabs"] = [t for t in ep.get("tabs", []) if t.get("id") not in remove_set]
+            updated_ep = ep
+            break
+    _save_checkpoints(episodes)
+    return {"success": True, "episode": updated_ep}
+
+
+def save_episode_audio_cache(episode_id: str, audio_base64: str, mime_type: str = "audio/wav") -> None:
+    """Caches synthesized TTS audio on the episode so subsequent plays are instantaneous."""
+    episodes = _load_saved_checkpoints()
+    for ep in episodes:
+        if ep.get("id") == episode_id:
+            ep["audioBase64"] = audio_base64
+            ep["audioMimeType"] = mime_type
+            break
+    _save_checkpoints(episodes)
+
+
 def select_active_episode(episode_id: str) -> dict[str, Any]:
     """Switches the active 'Previously On...' episode displayed on the user's dashboard screen.
 
@@ -95,7 +120,7 @@ def focus_evidence_on_screen(
     target_id: str = "",
     highlight_note: str = "",
 ) -> dict[str, Any]:
-    """Highlights a specific tab or evidence card on the user's dashboard while the AI Avatar speaks.
+    """Highlights a specific tab or evidence card on the user's dashboard.
 
     Args:
         evidence_type: One of 'tab', 'proactive_fix', 'sticky_note', or 'blocker_ping'.
@@ -117,7 +142,7 @@ def update_task_or_blocker_draft(
     recipient_name: str = "",
     updated_draft_message: str = "",
 ) -> dict[str, Any]:
-    """Updates the First 5 Minutes Checklist or refines the Human-in-the-Loop (HITL) teammate message draft.
+    """Updates the Plan of Action checklist or refines the follow-up message draft.
 
     Args:
         episode_id: Optional episode ID.
@@ -144,14 +169,33 @@ def capture_local_terminal_and_git_state() -> dict[str, Any]:
 CHECKPOINT_RESPONSE_SCHEMA = {
     "type": "OBJECT",
     "properties": {
-        "episodeTitle": {"type": "STRING"},
+        "episodeTitle": {
+            "type": "STRING",
+            "description": "Short 4-to-6 word title for the actual project/task the user was working on.",
+        },
+        "assistantScript": {
+            "type": "STRING",
+            "description": "35-to-50 word Personal Assistant Monday-morning briefing speaking directly to the employee. NEVER mention 'clearing tabs', 'stacking tabs', or 'removing duplicates'. Instead state: (1) What project you were working on and the exact last tab you worked on before freezing, (2) Which specific tabs/docs/code were left unfinished in the middle, and (3) What needs to be done next and any hard deadlines or urgent blockers.",
+        },
         "detectiveSummary": {
             "type": "OBJECT",
             "properties": {
-                "whatYouWereDoing": {"type": "STRING"},
-                "whereYouGotStuck": {"type": "STRING"},
-                "rootCause": {"type": "STRING"},
-                "unsavedWorkDetected": {"type": "STRING"},
+                "whatYouWereDoing": {
+                    "type": "STRING",
+                    "description": "1 concise sentence (max 16 words): What you were working on and the exact last tab you touched.",
+                },
+                "whereYouGotStuck": {
+                    "type": "STRING",
+                    "description": "1 concise sentence (max 18 words): Specific tabs/docs/code left unfinished in the middle that still need work.",
+                },
+                "rootCause": {
+                    "type": "STRING",
+                    "description": "1 concise sentence (max 16 words): Any hard deadlines, urgent blockers, errors, or 1:1 follow-ups spotted across the tabs.",
+                },
+                "unsavedWorkDetected": {
+                    "type": "STRING",
+                    "description": "1 concise phrase (max 14 words) on any unsaved inputs, active edits, or open forms.",
+                },
             },
             "required": [
                 "whatYouWereDoing",
@@ -163,12 +207,18 @@ CHECKPOINT_RESPONSE_SCHEMA = {
         "proactiveFix": {
             "type": "OBJECT",
             "properties": {
-                "title": {"type": "STRING"},
+                "title": {"type": "STRING", "description": "Short 4-6 word title for the prepared solution or next step."},
                 "type": {"type": "STRING"},
                 "targetFile": {"type": "STRING"},
                 "brokenSnippet": {"type": "STRING"},
-                "fixedSnippet": {"type": "STRING"},
-                "explanation": {"type": "STRING"},
+                "fixedSnippet": {
+                    "type": "STRING",
+                    "description": "Concise ready-to-use code fix, formula, or draft completion (max 4 lines).",
+                },
+                "explanation": {
+                    "type": "STRING",
+                    "description": "1 short sentence (max 14 words).",
+                },
             },
             "required": [
                 "title",
@@ -179,37 +229,27 @@ CHECKPOINT_RESPONSE_SCHEMA = {
                 "explanation",
             ],
         },
-        "scripts": {
-            "type": "OBJECT",
-            "properties": {
-                "thriller": {"type": "STRING"},
-                "zen": {"type": "STRING"},
-                "sitcom": {"type": "STRING"},
-                "f1": {"type": "STRING"},
-                "twoHostDialogue": {"type": "STRING"},
-            },
-            "required": ["thriller", "zen", "sitcom", "f1", "twoHostDialogue"],
-        },
         "triagedTabs": {
             "type": "ARRAY",
             "items": {
                 "type": "OBJECT",
                 "properties": {
                     "id": {"type": "STRING"},
-                    "title": {"type": "STRING"},
-                    "url": {"type": "STRING"},
                     "bucket": {
                         "type": "STRING",
-                        "description": "Must be 'core', 'parked', or 'noise'",
+                        "description": "Must be 'core' (Active Tabs - strictly max 5 tabs where the user left work in the middle!), 'parked' (Parked reference tabs), or 'noise' (Safe to close).",
                     },
-                    "triageReason": {"type": "STRING"},
-                    "aiSummary": {"type": "STRING"},
+                    "aiSummary": {
+                        "type": "STRING",
+                        "description": "Ultra-concise 1-line note (max 10 words) on where the user left off in this tab.",
+                    },
                 },
-                "required": ["id", "title", "url", "bucket", "triageReason", "aiSummary"],
+                "required": ["id", "bucket", "aiSummary"],
             },
         },
         "firstFiveMinutesChecklist": {
             "type": "ARRAY",
+            "description": "3 to 4 concrete, high-priority 'Things To Be Done' checklist items (max 12 words each) naming the exact task/tab to finish and any deadline.",
             "items": {"type": "STRING"},
         },
         "blockerPing": {
@@ -217,16 +257,19 @@ CHECKPOINT_RESPONSE_SCHEMA = {
             "properties": {
                 "recipientName": {"type": "STRING"},
                 "channel": {"type": "STRING"},
-                "draftMessage": {"type": "STRING"},
+                "draftMessage": {
+                    "type": "STRING",
+                    "description": "1-2 short sentences max.",
+                },
             },
             "required": ["recipientName", "channel", "draftMessage"],
         },
     },
     "required": [
         "episodeTitle",
+        "assistantScript",
         "detectiveSummary",
         "proactiveFix",
-        "scripts",
         "triagedTabs",
         "firstFiveMinutesChecklist",
         "blockerPing",
@@ -243,31 +286,52 @@ def _extract_domain(url: str) -> str:
 
 
 def freeze_active_window_checkpoint(raw_payload: dict[str, Any]) -> dict[str, Any]:
-    """Runs the 4-Agent ADK Workspace Forensics & Proactive Prep analysis on the user's real Chrome window tabs."""
+    """Runs the 4-Agent ADK analysis on the user's real Chrome window tabs with strict conciseness."""
     sanitized, privacy_report = sanitize_workspace_snapshot(raw_payload)
     tabs = sanitized.get("tabs", [])
     sticky_notes = sanitized.get("stickyNotes", [])
     voice_transcript = sanitized.get("voiceTranscript", "")
     screenshot_data_url = sanitized.get("screenshotDataUrl", "")
 
+    # Send compact tab representation to Gemini for fast, ultra-concise inference
+    compact_tabs_for_prompt = [
+        {
+            "id": t.get("id") or f"tab-{i + 1}",
+            "title": t.get("title", ""),
+            "url": t.get("url", ""),
+            "active": bool(t.get("active", False)),
+            "lastAccessed": t.get("lastAccessed", ""),
+            "headings": (t.get("headings") or [])[:3],
+            "selectedText": (t.get("selectedText") or "")[:200],
+            "unsavedDrafts": (t.get("unsavedDrafts") or [])[:2],
+            "snippet": (t.get("visibleTextSnippet") or "")[:350],
+        }
+        for i, t in enumerate(tabs)
+    ]
+
     prompt_context = {
         "windowId": sanitized.get("windowId", 1),
         "totalOpenTabs": len(tabs),
-        "openTabsInCurrentWindow": tabs,
+        "openTabsInCurrentWindow": compact_tabs_for_prompt,
         "stickyNotes": sticky_notes,
         "spokenVoiceTranscript": voice_transcript,
     }
 
-    system_prompt = """You are the 'Previously On...' Google ADK Multi-Agent Pipeline analyzing the user's REAL open Chrome browser window tabs:
-1. workspace_detective_agent: Reconstructs what the user was doing across their actual open browser tabs, page headings, visible text snippets, highlighted text, and unsaved input fields. Never invent fake tabs or fake scenarios—reference ONLY the exact tab titles, URLs, and page content provided in `openTabsInCurrentWindow`.
-2. tab_triage_agent: For EVERY tab in `openTabsInCurrentWindow`, categorize it into 'core' (active/primary work tabs), 'parked' (reference/secondary tabs to keep for later), or 'noise' (unrelated/idle tabs safe to close). Provide a specific `triageReason` and a 1-sentence `aiSummary` describing what is on that specific tab based on its title, URL, headings, and visible text.
-3. proactive_prep_agent: Based on the user's actual open tabs, prepare a concrete, helpful next step, code/formula snippet, or synthesis in `proactiveFix`, and draft a helpful status/follow-up message in `blockerPing` grounded in their real tabs.
-4. avatar_director_agent: Write engaging 15-to-20-second episode recap scripts in 5 tones (`thriller`, `zen`, `sitcom`, `f1`, and `twoHostDialogue` with lines prefixed by 'HostA:' and 'HostB:') that specifically name the user's real open tabs and what they were doing.
-Return strict JSON matching the requested response schema."""
+    system_prompt = """You are an employee's sharp, executive Personal Assistant for 'Previously On...'.
+Imagine the employee logged out on Friday with many tabs open and just logged in on Monday morning. They do not want to read through 35 tabs—they want to know:
+1. What did I do and what was the exact LAST tab I worked on before freezing?
+2. Which specific tabs/documents/code did I leave in the middle that still need work?
+3. What is to be done next, and does anything have a hard deadline or urgent blocker?
+
+STRICT RULES:
+- NEVER talk about our app's implementation! NEVER say things like "I've cleared out old tabs and duplicates", "I've stacked your tabs", or "I've isolated your core work".
+- In `assistantScript` (35-50 words max), speak directly to the employee about their actual work: name the last tab they worked on, the tasks left in the middle across their active tabs, what needs to be done first, and any deadlines/urgent blockers spotted.
+- In `firstFiveMinutesChecklist`, list 3 to 4 concrete 'Things To Be Done' in priority order (mentioning deadlines/target tabs).
+- Keep all fields ultra-concise (1 short sentence per field, 10-16 words max)."""
 
     parts: list[types.Part] = [
         types.Part.from_text(
-            text=f"Analyze these {len(tabs)} real open browser tabs from the user's active Chrome window and generate the complete Restoration Episode:\n{json.dumps(prompt_context, indent=2)}"
+            text=f"Analyze these {len(tabs)} real open tabs and return ultra-concise JSON:\n{json.dumps(prompt_context)}"
         )
     ]
 
@@ -294,7 +358,7 @@ Return strict JSON matching the requested response schema."""
                 system_instruction=system_prompt,
                 response_mime_type="application/json",
                 response_schema=CHECKPOINT_RESPONSE_SCHEMA,
-                temperature=0.25,
+                temperature=0.2,
             ),
         )
         if response and response.text:
@@ -307,25 +371,32 @@ Return strict JSON matching the requested response schema."""
         for t in ai_result["triagedTabs"]:
             if t.get("id"):
                 triaged_map[t["id"]] = t
-            if t.get("url"):
-                triaged_map[t["url"]] = t
-            if t.get("title"):
-                triaged_map[t["title"]] = t
 
     enriched_tabs = []
+    core_count = 0
+    MAX_ACTIVE_TABS = 5
+
     for idx, t in enumerate(tabs):
         tab_id = t.get("id") or f"tab-{idx + 1}"
         url = t.get("url", "")
         title = t.get("title") or url or f"Tab #{idx + 1}"
-        match = (
-            triaged_map.get(tab_id)
-            or triaged_map.get(url)
-            or triaged_map.get(title)
-            or {}
-        )
-        default_bucket = "core" if (t.get("active") or idx < 3) else ("parked" if idx < 6 else "noise")
+        match = triaged_map.get(tab_id) or {}
+
+        raw_bucket = match.get("bucket")
+        if raw_bucket not in ("core", "parked", "noise"):
+            raw_bucket = "core" if (t.get("active") or idx < 3) else ("parked" if idx < 8 else "noise")
+
+        # Keep Active Tabs ('core') strictly concise (max 5 tabs; always keep active tab)
+        if raw_bucket == "core":
+            if core_count < MAX_ACTIVE_TABS or t.get("active"):
+                core_count += 1
+            else:
+                raw_bucket = "parked"
+
         enriched_tabs.append({
             "id": tab_id,
+            "chromeTabId": t.get("chromeTabId"),
+            "chromeWindowId": t.get("chromeWindowId", sanitized.get("windowId", 1)),
             "tabIndex": t.get("tabIndex", idx + 1),
             "title": title,
             "url": url,
@@ -334,26 +405,22 @@ Return strict JSON matching the requested response schema."""
             "active": bool(t.get("active", False)),
             "pinned": bool(t.get("pinned", False)),
             "audible": bool(t.get("audible", False)),
-            "lastAccessed": t.get("lastAccessed", "Open in window"),
-            "bucket": match.get("bucket", default_bucket),
-            "triageReason": match.get(
-                "triageReason",
-                "Active tab in your focused browser window." if t.get("active") else f"Open tab at {_extract_domain(url)}.",
-            ),
+            "lastAccessed": t.get("lastAccessed", "Open"),
+            "bucket": raw_bucket,
             "aiSummary": match.get(
                 "aiSummary",
-                t.get("metaDescription") or (t.get("headings") or [""])[0] or f"Web page open at {_extract_domain(url)}",
+                (t.get("headings") or [""])[0][:70] or f"Open at {_extract_domain(url)}",
             ),
             "headings": t.get("headings", []),
-            "metaDescription": t.get("metaDescription", ""),
             "selectedText": t.get("selectedText", ""),
             "unsavedDrafts": t.get("unsavedDrafts", []),
-            "visibleErrors": t.get("visibleErrors", []),
             "visibleTextSnippet": t.get("visibleTextSnippet", ""),
-            "scrollPositionY": t.get("scrollPositionY", 0),
             "scrollPercentage": t.get("scrollPercentage", 0),
-            "domAccessible": t.get("domAccessible", True),
         })
+
+    # Ensure at least 1 tab is in Active Tabs ('core')
+    if enriched_tabs and not any(t["bucket"] == "core" for t in enriched_tabs):
+        enriched_tabs[0]["bucket"] = "core"
 
     existing = _load_saved_checkpoints()
     ep_num = len(existing) + 1
@@ -362,43 +429,43 @@ Return strict JSON matching the requested response schema."""
 
     active_tab = next((t for t in enriched_tabs if t.get("active")), enriched_tabs[0] if enriched_tabs else None)
     active_tab_title = active_tab["title"] if active_tab else "Browser Window"
-    tab_titles_list = ", ".join([f"'{t['title'][:35]}'" for t in enriched_tabs[:4]])
+    core_tabs_titles = [t["title"][:35] for t in enriched_tabs if t["bucket"] == "core" and t != active_tab][:2]
+    other_active_str = ", ".join(core_tabs_titles) if core_tabs_titles else "your open documents"
+
+    assistant_script = (ai_result or {}).get("assistantScript") or (
+        f"You last worked on '{active_tab_title}', leaving work in progress across {other_active_str}. "
+        f"Your top priority right now is to finish the open edits in '{active_tab_title}' and complete the checklist items below before your upcoming deadline."
+    )
 
     episode = {
         "id": new_id,
         "episodeNumber": f"S01 • E{ep_num:02d}",
-        "episodeTitle": (ai_result or {}).get("episodeTitle") or f"{active_tab_title[:50]}",
+        "episodeTitle": (ai_result or {}).get("episodeTitle") or f"{active_tab_title[:45]}",
         "capturedAt": timestamp_label,
-        "captureMode": f"Chrome Window #{sanitized.get('windowId', 1)} • {len(enriched_tabs)} Open Tab{'s' if len(enriched_tabs) != 1 else ''}",
+        "captureMode": f"Window #{sanitized.get('windowId', 1)} • {len(enriched_tabs)} Tabs",
         "windowId": sanitized.get("windowId", 1),
+        "assistantScript": assistant_script,
+        "scripts": {
+            "assistant": assistant_script,
+        },
         "detectiveSummary": (ai_result or {}).get(
             "detectiveSummary",
             {
-                "whatYouWereDoing": f"Working in Chrome Window #{sanitized.get('windowId', 1)} across {len(enriched_tabs)} open tabs ({tab_titles_list}), actively focused on '{active_tab_title}'.",
-                "whereYouGotStuck": (sticky_notes[0]["text"] if sticky_notes else f"Paused active session on '{active_tab_title}'."),
-                "rootCause": f"Cross-referencing {len(enriched_tabs)} open tabs in the active window.",
-                "unsavedWorkDetected": f"Scanned {len(enriched_tabs)} tabs for unsaved input fields, highlighted text, and scroll positions.",
+                "whatYouWereDoing": f"Last worked on '{active_tab_title[:48]}'.",
+                "whereYouGotStuck": f"Left work in progress across '{active_tab_title[:35]}' and {other_active_str}.",
+                "rootCause": sticky_notes[0]["text"] if sticky_notes else "Complete open edits and review time-sensitive action items.",
+                "unsavedWorkDetected": f"Active session paused on '{active_tab_title[:40]}'.",
             },
         ),
         "proactiveFix": (ai_result or {}).get(
             "proactiveFix",
             {
-                "title": f"Quick-Resume Context Brief for {active_tab_title[:35]}",
-                "type": "Active Tab Synthesis",
-                "targetFile": active_tab_title,
-                "brokenSnippet": (active_tab.get("selectedText") or (active_tab.get("visibleTextSnippet") or "")[:240] if active_tab else "Active window state"),
-                "fixedSnippet": f"Resume directly on {active_tab.get('url', '') if active_tab else ''}",
-                "explanation": f"Synthesized from the {len(enriched_tabs)} real tabs open in Chrome Window #{sanitized.get('windowId', 1)}.",
-            },
-        ),
-        "scripts": (ai_result or {}).get(
-            "scripts",
-            {
-                "thriller": f"Previously on your browser workspace... You had {len(enriched_tabs)} tabs open in Window #{sanitized.get('windowId', 1)}, centered on {active_tab_title}. Every tab has been indexed and triaged so you can dive right back in.",
-                "zen": f"Welcome back. Your browser window with {len(enriched_tabs)} open tabs—led by {active_tab_title}—is calmly organized into Core, Parked, and Safe-to-Close tabs.",
-                "sitcom": f"Previously on 'My Browser Window'! You froze {len(enriched_tabs)} real tabs while looking at {active_tab_title}. Don't worry, we kept notes on every single tab!",
-                "f1": f"Pit wall telemetry: {len(enriched_tabs)} live tabs captured from Window #{sanitized.get('windowId', 1)}. Primary focus locked on {active_tab_title}. Green flag to resume!",
-                "twoHostDialogue": f"HostA: Welcome back! We captured all {len(enriched_tabs)} tabs from your active Chrome window.\nHostB: You were focused right on {active_tab_title}, and all your tab details are ready below!",
+                "title": f"Next Step for {active_tab_title[:28]}",
+                "type": "Prepared Output",
+                "targetFile": active_tab_title[:40],
+                "brokenSnippet": "",
+                "fixedSnippet": f"Resume directly on '{active_tab_title}' and complete the open section.",
+                "explanation": "Based on where you left off in your last active tab.",
             },
         ),
         "tabs": enriched_tabs,
@@ -407,24 +474,24 @@ Return strict JSON matching the requested response schema."""
                 "id": n.get("id", f"sn-{idx + 1}"),
                 "timestampSec": n.get("timestampSec", (idx + 1) * 3),
                 "text": n.get("text", ""),
-                "color": n.get("color", "blue"),
+                "color": "blue",
             }
             for idx, n in enumerate(sticky_notes)
         ],
         "firstFiveMinutesChecklist": (ai_result or {}).get(
             "firstFiveMinutesChecklist",
             [
-                f"Return to your active tab: '{active_tab_title}'.",
-                f"Review the {len([t for t in enriched_tabs if t['bucket'] == 'core'])} Core Context tabs identified in Window #{sanitized.get('windowId', 1)}.",
-                f"Close or park the remaining {len([t for t in enriched_tabs if t['bucket'] != 'core'])} secondary tabs to keep your window clean.",
+                f"Pick up where you left off on '{active_tab_title[:40]}'.",
+                f"Complete unfinished work in {other_active_str}.",
+                "Send follow-up update on pending blockers or deadlines.",
             ],
-        ),
+        )[:4],
         "blockerPing": (ai_result or {}).get(
             "blockerPing",
             {
                 "recipientName": "Teammate",
-                "channel": "Google Chat / Email",
-                "draftMessage": f"Hi! Following up on {active_tab_title} — sharing the latest context from my workspace session.",
+                "channel": "Chat",
+                "draftMessage": f"Quick update on {active_tab_title[:35]} — picking this back up now.",
             },
         ),
         "screenshotDataUrl": screenshot_data_url,

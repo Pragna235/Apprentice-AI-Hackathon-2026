@@ -6,12 +6,13 @@ import json
 import os
 import sys
 import wave
+import zipfile
 from typing import Any
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 current_dir = os.path.dirname(os.path.abspath(__file__))
@@ -39,6 +40,8 @@ from backend.tools import (
     focus_evidence_on_screen,
     freeze_active_window_checkpoint,
     get_all_episodes,
+    remove_tabs_from_episode,
+    save_episode_audio_cache,
     select_active_episode,
     update_task_or_blocker_draft,
 )
@@ -61,6 +64,7 @@ client = genai.Client(
 )
 
 connected_websockets: set[WebSocket] = set()
+pending_browser_actions: list[dict[str, Any]] = []
 
 
 def _pcm_to_wav_base64(pcm_bytes: bytes, sample_rate: int = 24000) -> str:
@@ -155,88 +159,65 @@ async def api_clear_episodes():
     return JSONResponse(res)
 
 
-@app.post("/api/freeze")
-async def api_freeze_window(request: Request):
-    """Receives active Chrome window tabs, DOM state, unsaved drafts, sticky notes, and media.
-    Runs the 4-Agent ADK analysis and broadcasts the new episode live to the Dashboard.
-    """
-    payload = await request.json()
-    episode = await asyncio.to_thread(freeze_active_window_checkpoint, payload)
-    await broadcast_json({
-        "type": "episode_created",
-        "episode": episode,
-    })
-    return JSONResponse({
-        "success": True,
-        "episode": episode,
-    })
-
-
-@app.post("/api/tts")
-async def api_synthesize_recap_tts(request: Request):
-    """Synthesizes Solo Studio Narrator (Charon, Aoede, Puck) or 2-Host Morning Show (Puck + Kore)
-    audio using gemini-2.5-flash-preview-tts.
+@app.post("/api/episodes/close-tabs")
+async def api_close_tabs(request: Request):
+    """Removes closed tab(s) from the saved episode state when closed from the Dashboard,
+    and optionally queues browser tab close actions if the extension content bridge did not already close them.
     """
     body = await request.json()
-    script_text = str(body.get("script", "")).strip()
-    persona = str(body.get("persona", "thriller")).lower()
+    episode_id = str(body.get("episodeId", "")).strip()
+    tab_ids = body.get("tabIds", [])
+    browser_tabs = body.get("browserTabs", [])
+    queue_for_extension = bool(body.get("queueForExtension", False))
 
+    if queue_for_extension and browser_tabs:
+        pending_browser_actions.append({
+            "action": "CLOSE_TABS",
+            "tabs": browser_tabs,
+        })
+
+    res = remove_tabs_from_episode(episode_id, tab_ids)
+    return JSONResponse(res)
+
+
+@app.get("/api/pending-tab-actions")
+async def api_get_pending_tab_actions():
+    """Returns and clears queued browser tab actions (CLOSE_TAB, CLOSE_TABS, REOPEN_TABS) for the Chrome Extension."""
+    actions = list(pending_browser_actions)
+    pending_browser_actions.clear()
+    return JSONResponse({"ok": True, "actions": actions})
+
+
+@app.post("/api/pending-tab-actions")
+async def api_post_pending_tab_action(request: Request):
+    """Queues a browser tab action (e.g., REOPEN_TABS or CLOSE_TABS) for the Chrome Extension background worker."""
+    body = await request.json()
+    pending_browser_actions.append(body)
+    return JSONResponse({"ok": True})
+
+
+async def _synthesize_assistant_wav(script_text: str) -> str | None:
+    """Synthesizes concise Personal Assistant audio using gemini-2.5-flash-preview-tts (Aoede)."""
     if not script_text:
-        return JSONResponse({"success": False, "error": "Empty script"}, status_code=400)
+        return None
+    speech_cfg = types.SpeechConfig(
+        voice_config=types.VoiceConfig(
+            prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name="Aoede")
+        )
+    )
+    prompt = f"Speak this workspace briefing clearly, briskly, and concisely as a helpful executive personal assistant:\n{script_text}"
 
-    voice_map = {
-        "thriller": "Charon",
-        "zen": "Aoede",
-        "sitcom": "Puck",
-        "f1": "Puck",
-    }
+    def _call_tts():
+        return client.models.generate_content(
+            model="gemini-2.5-flash-preview-tts",
+            contents=prompt,
+            config=types.GenerateContentConfig(
+                response_modalities=["AUDIO"],
+                speech_config=speech_cfg,
+            ),
+        )
 
     try:
-        if persona == "twohost":
-            speech_cfg = types.SpeechConfig(
-                multi_speaker_voice_config=types.MultiSpeakerVoiceConfig(
-                    speaker_voice_configs=[
-                        types.SpeakerVoiceConfig(
-                            speaker="HostA",
-                            voice_config=types.VoiceConfig(
-                                prebuilt_voice_config=types.PrebuiltVoiceConfig(
-                                    voice_name="Puck"
-                                )
-                            ),
-                        ),
-                        types.SpeakerVoiceConfig(
-                            speaker="HostB",
-                            voice_config=types.VoiceConfig(
-                                prebuilt_voice_config=types.PrebuiltVoiceConfig(
-                                    voice_name="Kore"
-                                )
-                            ),
-                        ),
-                    ]
-                )
-            )
-            prompt = f"Perform an upbeat, fast-paced 20-second morning workday recap dialogue between HostA and HostB:\n{script_text}"
-        else:
-            voice_name = voice_map.get(persona, "Charon")
-            speech_cfg = types.SpeechConfig(
-                voice_config=types.VoiceConfig(
-                    prebuilt_voice_config=types.PrebuiltVoiceConfig(
-                        voice_name=voice_name
-                    )
-                )
-            )
-            prompt = f"Perform this 'Previously On Your Workday...' episode recap in an expressive {persona} tone:\n{script_text}"
-
-        def _call_tts():
-            return client.models.generate_content(
-                model="gemini-2.5-flash-preview-tts",
-                contents=prompt,
-                config=types.GenerateContentConfig(
-                    response_modalities=["AUDIO"],
-                    speech_config=speech_cfg,
-                ),
-            )
-
         resp = await asyncio.to_thread(_call_tts)
         for cand in getattr(resp, "candidates", []) or []:
             for part in getattr(cand.content, "parts", []) or []:
@@ -245,23 +226,95 @@ async def api_synthesize_recap_tts(request: Request):
                     raw_bytes = inline.data
                     mime = getattr(inline, "mime_type", "audio/pcm") or "audio/pcm"
                     if "pcm" in mime.lower() or "l16" in mime.lower():
-                        wav_b64 = _pcm_to_wav_base64(raw_bytes, 24000)
-                        return JSONResponse({
-                            "success": True,
-                            "audioBase64": wav_b64,
-                            "mimeType": "audio/wav",
-                        })
-                    return JSONResponse({
-                        "success": True,
-                        "audioBase64": base64.b64encode(raw_bytes).decode("utf-8"),
-                        "mimeType": mime,
-                    })
+                        return _pcm_to_wav_base64(raw_bytes, 24000)
+                    return base64.b64encode(raw_bytes).decode("utf-8")
     except Exception as e:
-        print(f"Gemini TTS synthesis notice (client will use WebSpeech studio fallback): {e}")
+        print(f"Pre-synthesis TTS notice: {e}")
+    return None
+
+
+async def _prewarm_episode_tts(episode: dict[str, Any]) -> None:
+    """Pre-generates the Personal Assistant TTS audio in the background right after a window freeze."""
+    script_text = episode.get("assistantScript") or (episode.get("scripts") or {}).get("assistant", "")
+    if not script_text:
+        return
+    wav_b64 = await _synthesize_assistant_wav(script_text)
+    if wav_b64:
+        save_episode_audio_cache(episode["id"], wav_b64, "audio/wav")
+        await broadcast_json({
+            "type": "episode_audio_ready",
+            "episodeId": episode["id"],
+            "audioBase64": wav_b64,
+            "mimeType": "audio/wav",
+        })
+
+
+@app.get("/api/extension.zip")
+async def api_download_extension_zip():
+    """Packages the Chrome Extension (manifest.json, popup.html, popup.js, background.js, content_bridge.js) into a .zip."""
+    ext_dir = os.path.join(root_dir, "extension")
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        if os.path.exists(ext_dir):
+            for fname in os.listdir(ext_dir):
+                fpath = os.path.join(ext_dir, fname)
+                if os.path.isfile(fpath):
+                    zf.write(fpath, arcname=fname)
+    return Response(
+        content=buf.getvalue(),
+        media_type="application/zip",
+        headers={
+            "Content-Disposition": 'attachment; filename="previously-on-extension.zip"'
+        },
+    )
+
+
+@app.post("/api/freeze")
+async def api_freeze_window(request: Request):
+    """Receives active Chrome window tabs, DOM state, unsaved drafts, sticky notes, and media.
+    Runs the 4-Agent ADK analysis, pre-warms TTS audio, and broadcasts the new episode live.
+    """
+    payload = await request.json()
+    episode = await asyncio.to_thread(freeze_active_window_checkpoint, payload)
+    await broadcast_json({
+        "type": "episode_created",
+        "episode": episode,
+    })
+    asyncio.create_task(_prewarm_episode_tts(episode))
+    return JSONResponse({
+        "success": True,
+        "episode": episode,
+    })
+
+
+@app.post("/api/tts")
+async def api_synthesize_recap_tts(request: Request):
+    """Synthesizes (or returns cached) Personal Assistant briefing audio."""
+    body = await request.json()
+    script_text = str(body.get("script", "")).strip()
+    episode_id = str(body.get("episodeId", "")).strip()
+
+    if not script_text:
+        return JSONResponse({"success": False, "error": "Empty script"}, status_code=400)
+
+    # Check if already cached on the episode
+    if episode_id:
+        for ep in get_all_episodes():
+            if ep.get("id") == episode_id and ep.get("audioBase64"):
+                return JSONResponse({
+                    "success": True,
+                    "audioBase64": ep["audioBase64"],
+                    "mimeType": ep.get("audioMimeType", "audio/wav"),
+                })
+
+    wav_b64 = await _synthesize_assistant_wav(script_text)
+    if wav_b64:
+        if episode_id:
+            save_episode_audio_cache(episode_id, wav_b64, "audio/wav")
         return JSONResponse({
-            "success": False,
-            "fallback": True,
-            "reason": str(e),
+            "success": True,
+            "audioBase64": wav_b64,
+            "mimeType": "audio/wav",
         })
 
     return JSONResponse({"success": False, "fallback": True})
