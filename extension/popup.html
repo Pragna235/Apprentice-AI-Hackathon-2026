@@ -1,0 +1,277 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Previously On… — Chrome Window Capture</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      width: 410px;
+      font-family: 'Google Sans', Roboto, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      background: #F8F9FA;
+      color: #202124;
+      overflow-x: hidden;
+    }
+    .google-stripe {
+      height: 4px;
+      width: 100%;
+      background: linear-gradient(90deg,
+        #4285F4 0%, #4285F4 25%,
+        #EA4335 25%, #EA4335 50%,
+        #FBBC04 50%, #FBBC04 75%,
+        #34A853 75%, #34A853 100%
+      );
+    }
+    .container {
+      padding: 14px 16px 16px;
+    }
+    .header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding-bottom: 10px;
+      border-bottom: 1px solid #DADCE0;
+      margin-bottom: 10px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .brand-icon {
+      width: 34px;
+      height: 34px;
+      border-radius: 10px;
+      background: #E8F0FE;
+      color: #1A73E8;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 18px;
+      font-weight: 800;
+      border: 1px solid #D2E3FC;
+    }
+    .brand-title {
+      font-weight: 800;
+      font-size: 15px;
+      color: #202124;
+      letter-spacing: -0.01em;
+    }
+    .brand-sub {
+      font-size: 11px;
+      color: #5F6368;
+    }
+    .badge {
+      background: #E8F0FE;
+      border: 1px solid #D2E3FC;
+      color: #1A73E8;
+      font-size: 10px;
+      font-weight: 700;
+      padding: 4px 9px;
+      border-radius: 999px;
+    }
+    .info-banner {
+      background: #E6F4EA;
+      border: 1px solid #CEEAD6;
+      color: #137333;
+      font-size: 11px;
+      padding: 8px 10px;
+      border-radius: 8px;
+      margin-bottom: 10px;
+      line-height: 1.4;
+    }
+    .section-title {
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: #5F6368;
+      font-weight: 700;
+      margin-bottom: 6px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .tabs-list {
+      max-height: 185px;
+      overflow-y: auto;
+      background: #FFFFFF;
+      border: 1px solid #DADCE0;
+      border-radius: 10px;
+      padding: 6px;
+      margin-bottom: 10px;
+      box-shadow: 0 1px 2px rgba(60,64,67,0.06);
+    }
+    .tab-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 6px 8px;
+      border-radius: 7px;
+      font-size: 12px;
+      margin-bottom: 4px;
+      background: #F8F9FA;
+      border: 1px solid #F1F3F4;
+    }
+    .tab-item.active-tab {
+      border-left: 3px solid #1A73E8;
+      background: #E8F0FE;
+    }
+    .tab-left {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      min-width: 0;
+      flex: 1;
+    }
+    .tab-favicon {
+      width: 14px;
+      height: 14px;
+      border-radius: 3px;
+      flex-shrink: 0;
+    }
+    .tab-title {
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      color: #202124;
+      font-weight: 500;
+    }
+    .tag {
+      font-size: 9px;
+      padding: 2px 6px;
+      border-radius: 4px;
+      font-weight: 700;
+      text-transform: uppercase;
+      flex-shrink: 0;
+    }
+    .tag-active { background: #1A73E8; color: #FFFFFF; }
+    .tag-open { background: #E6F4EA; color: #137333; }
+    .input-box {
+      width: 100%;
+      background: #FFFFFF;
+      border: 1px solid #DADCE0;
+      color: #202124;
+      border-radius: 8px;
+      padding: 8px 10px;
+      font-size: 12px;
+      margin-bottom: 10px;
+      outline: none;
+    }
+    .input-box:focus {
+      border-color: #1A73E8;
+      box-shadow: 0 0 0 2px rgba(26,115,232,0.15);
+    }
+    .freeze-btn {
+      width: 100%;
+      background: #1A73E8;
+      color: #FFFFFF;
+      font-weight: 700;
+      font-size: 13px;
+      border: none;
+      border-radius: 10px;
+      padding: 11px 14px;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      box-shadow: 0 1px 3px rgba(26,115,232,0.3);
+      transition: background 0.15s ease;
+    }
+    .freeze-btn:hover { background: #1557B0; }
+    .freeze-btn:disabled { opacity: 0.6; cursor: wait; }
+    .dashboard-btn {
+      width: 100%;
+      margin-top: 8px;
+      background: #FFFFFF;
+      color: #1A73E8;
+      border: 1.5px solid #1A73E8;
+      border-radius: 10px;
+      padding: 10px 14px;
+      font-size: 12px;
+      font-weight: 700;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      transition: all 0.15s ease;
+    }
+    .dashboard-btn:hover {
+      background: #E8F0FE;
+    }
+    .dashboard-btn.ready-highlight {
+      background: #1E8E3E;
+      color: #FFFFFF;
+      border-color: #1E8E3E;
+      box-shadow: 0 2px 6px rgba(30,142,62,0.3);
+    }
+    .status {
+      margin-top: 9px;
+      font-size: 11px;
+      color: #1A73E8;
+      text-align: center;
+      min-height: 16px;
+      font-weight: 600;
+    }
+    details {
+      margin-top: 8px;
+      font-size: 10px;
+      color: #5F6368;
+    }
+    details summary {
+      cursor: pointer;
+      font-weight: 600;
+      margin-bottom: 4px;
+    }
+  </style>
+</head>
+<body>
+  <div class="google-stripe"></div>
+  <div class="container">
+    <div class="header">
+      <div class="brand">
+        <div class="brand-icon">❄️</div>
+        <div>
+          <div class="brand-title">Previously On…</div>
+          <div class="brand-sub">Google ADK Browser Window Time Machine</div>
+        </div>
+      </div>
+      <span id="window-badge" class="badge">Window #—</span>
+    </div>
+
+    <div class="info-banner">
+      <strong>Active Window Capture (<code>currentWindow: true</code>):</strong> Captures all real open tabs and page context in this Chrome window.
+    </div>
+
+    <div class="section-title">
+      <span>Real Open Tabs in This Window</span>
+      <span id="tab-counts" style="color: #1A73E8;">Scanning...</span>
+    </div>
+    <div id="tabs-container" class="tabs-list"></div>
+
+    <div class="section-title">
+      <span>Optional Sticky Note</span>
+    </div>
+    <input id="sticky-note" class="input-box" type="text" placeholder="Optional note (or leave blank for 100% autonomous AI)..." />
+
+    <button id="freeze-btn" class="freeze-btn">
+      <span>❄️ Freeze My Brain (Capture This Window)</span>
+    </button>
+
+    <button id="open-dashboard-btn" class="dashboard-btn">
+      <span>📊 Open "Previously On…" Dashboard</span>
+    </button>
+
+    <div id="status-msg" class="status"></div>
+
+    <details>
+      <summary>Cloud Run Dashboard Endpoint</summary>
+      <input id="server-url" class="input-box" style="margin-top:4px; margin-bottom:0;" type="text" value="https://previously-on-frontend-788201958704.us-central1.run.app" />
+    </details>
+  </div>
+
+  <script src="popup.js"></script>
+</body>
+</html>

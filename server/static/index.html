@@ -1,0 +1,1131 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Previously On… — Google ADK Browser Window Context Time Machine</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <script src="https://unpkg.com/react@18/umd/react.development.js"></script>
+  <script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+  <script src="https://unpkg.com/history@5/umd/history.development.js"></script>
+  <script src="https://unpkg.com/react-router@6.3.0/umd/react-router.development.js"></script>
+  <script src="https://unpkg.com/react-router-dom@6.3.0/umd/react-router-dom.development.js"></script>
+  <script src="https://unpkg.com/babel-standalone@6/babel.min.js"></script>
+  <style>
+    body {
+      font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      background-color: #F8F9FA;
+      color: #202124;
+    }
+    .google-stripe {
+      height: 4px;
+      width: 100%;
+      background: linear-gradient(90deg,
+        #4285F4 0%, #4285F4 25%,
+        #EA4335 25%, #EA4335 50%,
+        #FBBC04 50%, #FBBC04 75%,
+        #34A853 75%, #34A853 100%
+      );
+    }
+    @keyframes pulseRing {
+      0% { transform: scale(0.96); opacity: 0.75; }
+      50% { transform: scale(1.08); opacity: 0.25; }
+      100% { transform: scale(0.96); opacity: 0.75; }
+    }
+    .avatar-ring { animation: pulseRing 2s infinite ease-in-out; }
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-track { background: #F1F3F4; }
+    ::-webkit-scrollbar-thumb { background: #DADCE0; border-radius: 3px; }
+    ::-webkit-scrollbar-thumb:hover { background: #BDC1C6; }
+  </style>
+</head>
+<body class="bg-[#F8F9FA] text-[#202124] min-h-screen antialiased selection:bg-[#D2E3FC] selection:text-[#174EA6]">
+  <div id="root"></div>
+
+  <script type="text/babel">
+    const { useState, useEffect, useRef, useCallback, useMemo } = React;
+    const { createRoot } = ReactDOM;
+    const { MemoryRouter, Routes, Route } = ReactRouterDOM;
+
+    function playTvIntroSting() {
+      try {
+        const ctx = new (window.AudioContext || window.webkitAudioContext)();
+        const notes = [261.63, 329.63, 392.00, 523.25];
+        notes.forEach((freq, idx) => {
+          const osc = ctx.createOscillator();
+          const gain = ctx.createGain();
+          osc.type = idx === 3 ? 'triangle' : 'sine';
+          osc.frequency.setValueAtTime(freq, ctx.currentTime + idx * 0.11);
+          gain.gain.setValueAtTime(0.001, ctx.currentTime + idx * 0.11);
+          gain.gain.exponentialRampToValueAtTime(0.14, ctx.currentTime + idx * 0.11 + 0.04);
+          gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + idx * 0.11 + 0.55);
+          osc.connect(gain);
+          gain.connect(ctx.destination);
+          osc.start(ctx.currentTime + idx * 0.11);
+          osc.stop(ctx.currentTime + idx * 0.11 + 0.6);
+        });
+      } catch (e) {}
+    }
+
+    const PERSONAS = [
+      { id: 'thriller', label: 'Netflix Thriller', voice: 'Charon', icon: 'movie', badgeBg: 'bg-[#FCE8E6] text-[#C5221F] border-[#FAD2CF]', ringColor: 'border-[#EA4335]' },
+      { id: 'twoHostDialogue', label: '2-Host Morning Show', voice: 'Puck + Kore', icon: 'podcasts', badgeBg: 'bg-[#E8F0FE] text-[#1A73E8] border-[#D2E3FC]', ringColor: 'border-[#4285F4]' },
+      { id: 'zen', label: 'Calm Zen Coach', voice: 'Aoede', icon: 'self_improvement', badgeBg: 'bg-[#E6F4EA] text-[#137333] border-[#CEEAD6]', ringColor: 'border-[#34A853]' },
+      { id: 'sitcom', label: 'Office Sitcom', voice: 'Puck', icon: 'theater_comedy', badgeBg: 'bg-[#FEF7E0] text-[#B06000] border-[#FEEFC3]', ringColor: 'border-[#FBBC04]' },
+      { id: 'f1', label: 'F1 Pit Wall', voice: 'Puck', icon: 'speed', badgeBg: 'bg-[#E8F0FE] text-[#174EA6] border-[#D2E3FC]', ringColor: 'border-[#1A73E8]' }
+    ];
+
+    function HomePage() {
+      const [episodes, setEpisodes] = useState([]);
+      const [isLoading, setIsLoading] = useState(true);
+      const [selectedEpId, setSelectedEpId] = useState('');
+      const [selectedPersona, setSelectedPersona] = useState('twoHostDialogue');
+      const [tabFilter, setTabFilter] = useState('all'); // 'all' | 'core' | 'parked' | 'noise'
+      const [expandedTabId, setExpandedTabId] = useState('');
+
+      // Audio Recap State
+      const [isPlayingRecap, setIsPlayingRecap] = useState(false);
+      const [recapProgressSec, setRecapProgressSec] = useState(0);
+      const [highlightedNotice, setHighlightedNotice] = useState('');
+      const [checkedTasks, setCheckedTasks] = useState({});
+      const [blockerDraftText, setBlockerDraftText] = useState('');
+      const [blockerRecipient, setBlockerRecipient] = useState('');
+      const [copiedBadge, setCopiedBadge] = useState('');
+
+      // Q&A State
+      const [qaMessages, setQaMessages] = useState([]);
+      const [qaInput, setQaInput] = useState('');
+      const [isAskingQa, setIsAskingQa] = useState(false);
+
+      const wsRef = useRef(null);
+      const ttsAudioRef = useRef(null);
+      const recapTimerRef = useRef(null);
+
+      const fetchEpisodes = useCallback(() => {
+        setIsLoading(true);
+        fetch('/api/episodes')
+          .then((res) => res.json())
+          .then((data) => {
+            if (data && data.success && Array.isArray(data.episodes)) {
+              setEpisodes(data.episodes);
+              if (data.episodes.length > 0 && !selectedEpId) {
+                setSelectedEpId(data.episodes[0].id);
+              }
+            }
+            setIsLoading(false);
+          })
+          .catch((err) => {
+            console.error('Error fetching episodes:', err);
+            setIsLoading(false);
+          });
+      }, [selectedEpId]);
+
+      useEffect(() => {
+        fetchEpisodes();
+      }, [fetchEpisodes]);
+
+      const activeEpisode = useMemo(() => {
+        if (!episodes.length) return null;
+        return episodes.find((e) => e.id === selectedEpId) || episodes[0];
+      }, [episodes, selectedEpId]);
+
+      useEffect(() => {
+        if (activeEpisode && activeEpisode.blockerPing) {
+          setBlockerDraftText(activeEpisode.blockerPing.draftMessage || '');
+          setBlockerRecipient(activeEpisode.blockerPing.recipientName || 'Teammate');
+        }
+        if (activeEpisode && activeEpisode.tabs && activeEpisode.tabs.length > 0) {
+          const activeTabObj = activeEpisode.tabs.find((t) => t.active) || activeEpisode.tabs[0];
+          setExpandedTabId(activeTabObj.id);
+        }
+      }, [activeEpisode]);
+
+      // Real-time WebSocket listener so when the user clicks "Freeze My Brain" in the Chrome Extension,
+      // the dashboard updates automatically on the spot!
+      useEffect(() => {
+        const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+        const ws = new WebSocket(`${protocol}//${window.location.host}/ws`);
+        wsRef.current = ws;
+
+        ws.onmessage = (event) => {
+          if (typeof event.data !== 'string') return;
+          try {
+            const packet = JSON.parse(event.data);
+            if (packet.type === 'episode_created' && packet.episode) {
+              setEpisodes((prev) => [packet.episode, ...prev.filter((e) => e.id !== packet.episode.id)]);
+              setSelectedEpId(packet.episode.id);
+              setHighlightedNotice(
+                `✅ Real Chrome Window #${packet.episode.windowId} Captured (${(packet.episode.tabs || []).length} Open Tabs)!`
+              );
+              playTvIntroSting();
+            } else if (packet.type === 'episodes_cleared') {
+              setEpisodes([]);
+              setSelectedEpId('');
+            }
+          } catch (e) {}
+        };
+
+        return () => ws.close();
+      }, []);
+
+      const stopRecapPlayback = useCallback(() => {
+        setIsPlayingRecap(false);
+        if (recapTimerRef.current) clearInterval(recapTimerRef.current);
+        if (ttsAudioRef.current) {
+          ttsAudioRef.current.pause();
+          ttsAudioRef.current = null;
+        }
+        if (window.speechSynthesis) {
+          window.speechSynthesis.cancel();
+        }
+      }, []);
+
+      const playEpisodeRecap = (personaOverride) => {
+        if (!activeEpisode) return;
+        const personaKey = personaOverride || selectedPersona;
+        stopRecapPlayback();
+        playTvIntroSting();
+
+        const scriptText =
+          (activeEpisode.scripts && activeEpisode.scripts[personaKey]) ||
+          (activeEpisode.scripts && activeEpisode.scripts.thriller) ||
+          (activeEpisode.detectiveSummary && activeEpisode.detectiveSummary.whatYouWereDoing) ||
+          'Welcome back to your browser workspace.';
+
+        setIsPlayingRecap(true);
+        setRecapProgressSec(0);
+
+        let sec = 0;
+        recapTimerRef.current = setInterval(() => {
+          sec += 1;
+          setRecapProgressSec(sec);
+          if (sec >= 22) {
+            clearInterval(recapTimerRef.current);
+          }
+        }, 1000);
+
+        const fallbackToBrowserSpeech = () => {
+          if ('speechSynthesis' in window) {
+            window.speechSynthesis.cancel();
+            const cleanSpeech = scriptText.replace(/HostA:|HostB:/g, '');
+            const utter = new SpeechSynthesisUtterance(cleanSpeech);
+            utter.rate = personaKey === 'f1' ? 1.16 : personaKey === 'zen' ? 0.94 : 1.02;
+            utter.onend = () => {
+              setIsPlayingRecap(false);
+              if (recapTimerRef.current) clearInterval(recapTimerRef.current);
+            };
+            window.speechSynthesis.speak(utter);
+          }
+        };
+
+        fetch('/api/tts', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            script: scriptText,
+            persona: personaKey === 'twoHostDialogue' ? 'twohost' : personaKey
+          })
+        })
+          .then((res) => res.json())
+          .then((data) => {
+            if (data && data.success && data.audioBase64) {
+              const audio = new Audio(`data:${data.mimeType || 'audio/wav'};base64,${data.audioBase64}`);
+              ttsAudioRef.current = audio;
+              audio.onended = () => {
+                setIsPlayingRecap(false);
+                if (recapTimerRef.current) clearInterval(recapTimerRef.current);
+              };
+              audio.play().catch(() => fallbackToBrowserSpeech());
+            } else {
+              fallbackToBrowserSpeech();
+            }
+          })
+          .catch(() => fallbackToBrowserSpeech());
+      };
+
+      const handleAskQuestion = (e, presetQuestion) => {
+        if (e && e.preventDefault) e.preventDefault();
+        const q = (presetQuestion || qaInput).trim();
+        if (!q || !activeEpisode) return;
+        setQaInput('');
+        setQaMessages((prev) => [...prev, { role: 'user', text: q }]);
+        setIsAskingQa(true);
+
+        fetch('/api/ask', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            question: q,
+            episodeId: activeEpisode.id,
+            persona: selectedPersona
+          })
+        })
+          .then((res) => res.json())
+          .then((data) => {
+            if (data && data.success) {
+              setQaMessages((prev) => [...prev, { role: 'assistant', text: data.answer }]);
+              if (data.updatedBlockerDraft) {
+                setBlockerDraftText(data.updatedBlockerDraft);
+              }
+            }
+            setIsAskingQa(false);
+          })
+          .catch(() => {
+            setQaMessages((prev) => [
+              ...prev,
+              { role: 'assistant', text: 'I reviewed your open tabs in this window—check the Tab Inspector and Detective Summary cards for details.' }
+            ]);
+            setIsAskingQa(false);
+          });
+      };
+
+      const handleClearAllEpisodes = () => {
+        stopRecapPlayback();
+        fetch('/api/episodes', { method: 'DELETE' })
+          .then(() => {
+            setEpisodes([]);
+            setSelectedEpId('');
+            setQaMessages([]);
+          })
+          .catch((err) => console.error('Clear error:', err));
+      };
+
+      const copyText = (text, label) => {
+        navigator.clipboard.writeText(text);
+        setCopiedBadge(label);
+        setTimeout(() => setCopiedBadge(''), 2200);
+      };
+
+      const reopenTabsInBrowser = (tabList) => {
+        tabList.forEach((t) => {
+          if (t.url && (t.url.startsWith('http://') || t.url.startsWith('https://'))) {
+            window.open(t.url, '_blank');
+          }
+        });
+      };
+
+      const currentPersonaObj = PERSONAS.find((p) => p.id === selectedPersona) || PERSONAS[0];
+      const allTabs = (activeEpisode && activeEpisode.tabs) || [];
+      const coreTabs = allTabs.filter((t) => t.bucket === 'core');
+      const parkedTabs = allTabs.filter((t) => t.bucket === 'parked');
+      const noiseTabs = allTabs.filter((t) => t.bucket === 'noise');
+      const visibleTabs =
+        tabFilter === 'core'
+          ? coreTabs
+          : tabFilter === 'parked'
+          ? parkedTabs
+          : tabFilter === 'noise'
+          ? noiseTabs
+          : allTabs;
+
+      return (
+        <div className="min-h-screen flex flex-col bg-[#F8F9FA] text-[#202124]">
+          {/* Google 4-Color Brand Top Bar */}
+          <div className="google-stripe sticky top-0 z-40"></div>
+
+          {/* ── GOOGLE WORKSPACE LIGHT HEADER ── */}
+          <header className="bg-white border-b border-[#DADCE0] sticky top-[4px] z-30 px-6 py-3.5 shadow-sm">
+            <div className="max-w-[1440px] mx-auto flex flex-wrap items-center justify-between gap-4">
+              {/* Brand */}
+              <div className="flex items-center space-x-3.5">
+                <div className="w-11 h-11 rounded-2xl bg-[#E8F0FE] border border-[#D2E3FC] flex items-center justify-center shadow-sm">
+                  <span className="material-symbols-outlined text-[#1A73E8] text-2xl">history_toggle_off</span>
+                </div>
+                <div>
+                  <div className="flex items-center space-x-2">
+                    <span className="text-xl font-extrabold tracking-tight text-[#202124]">
+                      Previously <span className="text-[#1A73E8]">On…</span>
+                    </span>
+                    <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-[#E8F0FE] text-[#1A73E8] border border-[#D2E3FC]">
+                      Google ADK + Vertex AI
+                    </span>
+                    <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-[#E6F4EA] text-[#137333] border border-[#CEEAD6]">
+                      Real Browser Window Capture
+                    </span>
+                  </div>
+                  <p className="text-xs text-[#5F6368] mt-0.5">
+                    15-Second Multimodal Browser Window & Open Tab Context Time Machine
+                  </p>
+                </div>
+              </div>
+
+              {/* Right Controls: Captured Window Selector + Refresh + Clear */}
+              <div className="flex flex-wrap items-center gap-2.5">
+                {episodes.length > 0 && (
+                  <div className="flex items-center bg-[#F8F9FA] border border-[#DADCE0] rounded-xl px-3 py-2 space-x-2">
+                    <span className="material-symbols-outlined text-[#1A73E8] text-base">tab</span>
+                    <span className="text-[11px] font-bold uppercase text-[#5F6368]">Captured Window:</span>
+                    <select
+                      value={activeEpisode ? activeEpisode.id : ''}
+                      onChange={(e) => {
+                        stopRecapPlayback();
+                        setSelectedEpId(e.target.value);
+                      }}
+                      className="bg-transparent text-xs font-bold text-[#202124] focus:outline-none cursor-pointer pr-2"
+                    >
+                      {episodes.map((ep) => (
+                        <option key={ep.id} value={ep.id} className="bg-white text-[#202124]">
+                          {ep.episodeNumber} — {ep.episodeTitle} ({(ep.tabs || []).length} Tabs • {ep.capturedAt})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
+                <button
+                  onClick={fetchEpisodes}
+                  className="px-3.5 py-2 rounded-xl bg-white hover:bg-[#F1F3F4] border border-[#DADCE0] text-xs font-bold text-[#3C4043] flex items-center space-x-1.5 transition-all"
+                  title="Refresh captured browser windows"
+                >
+                  <span className="material-symbols-outlined text-base text-[#1A73E8]">refresh</span>
+                  <span>Refresh</span>
+                </button>
+
+                {episodes.length > 0 && (
+                  <button
+                    onClick={handleClearAllEpisodes}
+                    className="px-3 py-2 rounded-xl bg-white hover:bg-[#FCE8E6] border border-[#DADCE0] hover:border-[#FAD2CF] text-xs font-bold text-[#C5221F] flex items-center space-x-1 transition-all"
+                    title="Clear all saved checkpoints"
+                  >
+                    <span className="material-symbols-outlined text-base">delete</span>
+                    <span>Clear History</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          </header>
+
+          {/* Notification Callout Banner */}
+          {highlightedNotice && (
+            <div className="bg-[#E6F4EA] border-b border-[#CEEAD6] px-6 py-2.5 flex items-center justify-between max-w-[1440px] w-full mx-auto rounded-b-xl shadow-sm">
+              <div className="flex items-center space-x-2 text-xs text-[#137333] font-bold">
+                <span className="material-symbols-outlined text-base text-[#1E8E3E]">check_circle</span>
+                <span>{highlightedNotice}</span>
+              </div>
+              <button
+                onClick={() => setHighlightedNotice('')}
+                className="text-xs font-semibold text-[#137333] hover:underline"
+              >
+                Dismiss
+              </button>
+            </div>
+          )}
+
+          {/* ══════════════════════════════════════════════════════════════════════
+              EMPTY STATE: WHEN NO CHROME WINDOW HAS BEEN FROZEN YET (ZERO DUMMY DATA)
+             ══════════════════════════════════════════════════════════════════════ */}
+          {!isLoading && !activeEpisode && (
+            <main className="flex-1 max-w-4xl w-full mx-auto p-8 flex flex-col items-center justify-center">
+              <div className="bg-white border border-[#DADCE0] rounded-3xl p-8 shadow-sm w-full text-center space-y-6">
+                <div className="w-16 h-16 rounded-2xl bg-[#E8F0FE] border border-[#D2E3FC] flex items-center justify-center mx-auto text-[#1A73E8]">
+                  <span className="material-symbols-outlined text-4xl">extension</span>
+                </div>
+
+                <div className="space-y-2 max-w-xl mx-auto">
+                  <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-bold bg-[#E8F0FE] text-[#1A73E8]">
+                    100% Real Browser Window Capture • Zero Dummy Data
+                  </span>
+                  <h1 className="text-2xl font-extrabold text-[#202124]">
+                    Ready to Capture Your Active Chrome Window
+                  </h1>
+                  <p className="text-sm text-[#5F6368] leading-relaxed">
+                    Use the <strong>Previously On… Chrome Extension</strong> in your browser toolbar to freeze the real open tabs in your active window (<code>currentWindow: true</code>) and view their live analysis right here.
+                  </p>
+                </div>
+
+                {/* 3-Step Google Cards */}
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-left">
+                  <div className="bg-[#F8F9FA] border border-[#DADCE0] rounded-2xl p-4 space-y-1.5">
+                    <div className="flex items-center space-x-2">
+                      <span className="w-6 h-6 rounded-full bg-[#4285F4] text-white text-xs font-bold flex items-center justify-center">1</span>
+                      <span className="text-xs font-extrabold uppercase text-[#1A73E8]">Enable Extension</span>
+                    </div>
+                    <p className="text-xs text-[#5F6368] leading-relaxed">
+                      In <code className="bg-white px-1.5 py-0.5 rounded border border-[#DADCE0] text-[#202124]">chrome://extensions</code>, click <strong>Reload (⟳)</strong> on the <strong>Previously On…</strong> extension from the <code className="text-[#1A73E8]">extension/</code> folder.
+                    </p>
+                  </div>
+
+                  <div className="bg-[#F8F9FA] border border-[#DADCE0] rounded-2xl p-4 space-y-1.5">
+                    <div className="flex items-center space-x-2">
+                      <span className="w-6 h-6 rounded-full bg-[#FBBC04] text-[#202124] text-xs font-bold flex items-center justify-center">2</span>
+                      <span className="text-xs font-extrabold uppercase text-[#B06000]">Click Freeze My Brain</span>
+                    </div>
+                    <p className="text-xs text-[#5F6368] leading-relaxed">
+                      On any Chrome window with your open tabs, click the <strong>❄️ Previously On…</strong> extension icon and press <strong>Freeze My Brain (Capture This Window)</strong>.
+                    </p>
+                  </div>
+
+                  <div className="bg-[#F8F9FA] border border-[#DADCE0] rounded-2xl p-4 space-y-1.5">
+                    <div className="flex items-center space-x-2">
+                      <span className="w-6 h-6 rounded-full bg-[#34A853] text-white text-xs font-bold flex items-center justify-center">3</span>
+                      <span className="text-xs font-extrabold uppercase text-[#137333]">Open Dashboard</span>
+                    </div>
+                    <p className="text-xs text-[#5F6368] leading-relaxed">
+                      Click <strong>🚀 Open Dashboard</strong> inside the extension popup (or stay right here—this page updates live!). All your real browser tabs and AI insights will appear immediately.
+                    </p>
+                  </div>
+                </div>
+              </div>
+            </main>
+          )}
+
+          {/* ══════════════════════════════════════════════════════════════════════
+              ACTIVE DASHBOARD: REAL CAPTURED BROWSER WINDOW TABS & AI INSIGHTS
+             ══════════════════════════════════════════════════════════════════════ */}
+          {activeEpisode && (
+            <main className="flex-1 max-w-[1440px] w-full mx-auto p-6 space-y-6">
+              {/* ── TOP SUMMARY STRIP: REAL WINDOW METADATA ── */}
+              <div className="bg-white border border-[#DADCE0] rounded-2xl p-5 shadow-sm flex flex-wrap items-center justify-between gap-4">
+                <div className="flex items-center space-x-4">
+                  <div className="w-12 h-12 rounded-2xl bg-[#E8F0FE] border border-[#D2E3FC] flex items-center justify-center text-[#1A73E8]">
+                    <span className="material-symbols-outlined text-3xl">web</span>
+                  </div>
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="px-2.5 py-0.5 rounded-full text-xs font-extrabold bg-[#1A73E8] text-white">
+                        {activeEpisode.episodeNumber}
+                      </span>
+                      <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-[#E8F0FE] text-[#1A73E8] border border-[#D2E3FC]">
+                        Chrome Window #{activeEpisode.windowId}
+                      </span>
+                      <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-[#E6F4EA] text-[#137333] border border-[#CEEAD6]">
+                        {allTabs.length} Real Open Tab{allTabs.length === 1 ? '' : 's'} Captured
+                      </span>
+                      <span className="text-xs text-[#5F6368] font-medium">
+                        • {activeEpisode.capturedAt}
+                      </span>
+                    </div>
+                    <h1 className="text-xl font-extrabold text-[#202124] mt-1">
+                      {activeEpisode.episodeTitle}
+                    </h1>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    onClick={() => reopenTabsInBrowser(coreTabs.length > 0 ? coreTabs : allTabs)}
+                    className="px-4 py-2.5 rounded-xl bg-[#1A73E8] hover:bg-[#1557B0] text-white text-xs font-bold flex items-center space-x-1.5 shadow-sm transition-all"
+                  >
+                    <span className="material-symbols-outlined text-base">open_in_new</span>
+                    <span>Reopen {coreTabs.length > 0 ? `${coreTabs.length} Core` : 'All'} Tabs</span>
+                  </button>
+                  <button
+                    onClick={() => reopenTabsInBrowser(allTabs)}
+                    className="px-3.5 py-2.5 rounded-xl bg-white hover:bg-[#F1F3F4] border border-[#DADCE0] text-[#3C4043] text-xs font-bold flex items-center space-x-1.5 transition-all"
+                  >
+                    <span className="material-symbols-outlined text-base text-[#5F6368]">launch</span>
+                    <span>Reopen All {allTabs.length} Window Tabs</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* ── MAIN 12-COLUMN GRID ── */}
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+                {/* ════════════════════════════════════════════════════════════════
+                    LEFT 7 COLUMNS: REAL BROWSER WINDOW TABS INSPECTOR + SCREENSHOT
+                   ════════════════════════════════════════════════════════════════ */}
+                <div className="lg:col-span-7 flex flex-col space-y-6">
+                  {/* SECTION 1: REAL CAPTURED BROWSER WINDOW TABS */}
+                  <div className="bg-white border border-[#DADCE0] rounded-2xl p-5 shadow-sm space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E8EAED] pb-3.5">
+                      <div>
+                        <div className="flex items-center space-x-2">
+                          <span className="material-symbols-outlined text-[#1A73E8]">tab_group</span>
+                          <h2 className="text-base font-extrabold text-[#202124]">
+                            Open Browser Tabs in Chrome Window #{activeEpisode.windowId}
+                          </h2>
+                        </div>
+                        <p className="text-xs text-[#5F6368] mt-0.5">
+                          Click any tab below to inspect its live page content, headings, unsaved drafts, and AI triage details.
+                        </p>
+                      </div>
+
+                      {/* Bucket Filter Pills */}
+                      <div className="flex flex-wrap gap-1.5">
+                        <button
+                          onClick={() => setTabFilter('all')}
+                          className={`px-3 py-1.5 rounded-full text-xs font-bold border transition-all ${
+                            tabFilter === 'all'
+                              ? 'bg-[#1A73E8] text-white border-[#1A73E8]'
+                              : 'bg-[#F8F9FA] text-[#5F6368] border-[#DADCE0] hover:bg-[#F1F3F4]'
+                          }`}
+                        >
+                          All Tabs ({allTabs.length})
+                        </button>
+                        <button
+                          onClick={() => setTabFilter('core')}
+                          className={`px-3 py-1.5 rounded-full text-xs font-bold border transition-all ${
+                            tabFilter === 'core'
+                              ? 'bg-[#1E8E3E] text-white border-[#1E8E3E]'
+                              : 'bg-[#E6F4EA] text-[#137333] border-[#CEEAD6] hover:opacity-90'
+                          }`}
+                        >
+                          🎯 Core Work ({coreTabs.length})
+                        </button>
+                        <button
+                          onClick={() => setTabFilter('parked')}
+                          className={`px-3 py-1.5 rounded-full text-xs font-bold border transition-all ${
+                            tabFilter === 'parked'
+                              ? 'bg-[#F9AB00] text-[#202124] border-[#F9AB00]'
+                              : 'bg-[#FEF7E0] text-[#B06000] border-[#FEEFC3] hover:opacity-90'
+                          }`}
+                        >
+                          ⏳ Parked ({parkedTabs.length})
+                        </button>
+                        <button
+                          onClick={() => setTabFilter('noise')}
+                          className={`px-3 py-1.5 rounded-full text-xs font-bold border transition-all ${
+                            tabFilter === 'noise'
+                              ? 'bg-[#D93025] text-white border-[#D93025]'
+                              : 'bg-[#FCE8E6] text-[#C5221F] border-[#FAD2CF] hover:opacity-90'
+                          }`}
+                        >
+                          🗑️ Safe to Close ({noiseTabs.length})
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Real Tabs List */}
+                    <div className="space-y-3">
+                      {visibleTabs.map((tab, idx) => {
+                        const isExpanded = expandedTabId === tab.id;
+                        const bucketBadge =
+                          tab.bucket === 'core'
+                            ? { label: '🎯 Core Context', cls: 'bg-[#E6F4EA] text-[#137333] border-[#CEEAD6]' }
+                            : tab.bucket === 'parked'
+                            ? { label: '⏳ Parked for Later', cls: 'bg-[#FEF7E0] text-[#B06000] border-[#FEEFC3]' }
+                            : { label: '🗑️ Safe to Close', cls: 'bg-[#FCE8E6] text-[#C5221F] border-[#FAD2CF]' };
+
+                        return (
+                          <div
+                            key={tab.id || idx}
+                            className={`rounded-2xl border transition-all ${
+                              tab.active
+                                ? 'bg-[#F8FAFF] border-[#4285F4] shadow-sm'
+                                : 'bg-white border-[#DADCE0] hover:border-[#8AB4F8]'
+                            }`}
+                          >
+                            {/* Tab Header Row */}
+                            <div
+                              onClick={() => setExpandedTabId(isExpanded ? '' : tab.id)}
+                              className="p-3.5 cursor-pointer flex items-start justify-between gap-3"
+                            >
+                              <div className="flex items-start space-x-3 min-w-0 flex-1">
+                                {/* Real Tab Favicon or Fallback Globe */}
+                                <div className="w-8 h-8 rounded-lg bg-[#F1F3F4] border border-[#E8EAED] flex items-center justify-center shrink-0 mt-0.5 overflow-hidden">
+                                  {tab.favIconUrl && tab.favIconUrl.indexOf('http') === 0 ? (
+                                    <img
+                                      src={tab.favIconUrl}
+                                      alt=""
+                                      className="w-5 h-5 object-contain"
+                                      onError={(e) => {
+                                        e.target.style.display = 'none';
+                                      }}
+                                    />
+                                  ) : (
+                                    <span className="material-symbols-outlined text-base text-[#1A73E8]">public</span>
+                                  )}
+                                </div>
+
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <span className="text-[10px] font-extrabold px-2 py-0.5 rounded bg-[#E8F0FE] text-[#1A73E8]">
+                                      Tab #{tab.tabIndex || idx + 1}
+                                    </span>
+                                    {tab.active && (
+                                      <span className="text-[10px] font-extrabold px-2 py-0.5 rounded bg-[#1A73E8] text-white">
+                                        🟢 Active Focused Tab
+                                      </span>
+                                    )}
+                                    {tab.pinned && (
+                                      <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-[#F1F3F4] text-[#5F6368]">
+                                        📌 Pinned
+                                      </span>
+                                    )}
+                                    {tab.audible && (
+                                      <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-[#FEF7E0] text-[#B06000]">
+                                        🔊 Audio Playing
+                                      </span>
+                                    )}
+                                    <span className={`text-[10px] font-bold px-2 py-0.5 rounded border ${bucketBadge.cls}`}>
+                                      {bucketBadge.label}
+                                    </span>
+                                    <span className="text-[11px] text-[#5F6368]">
+                                      • {tab.lastAccessed || 'Open in window'}
+                                    </span>
+                                    {tab.scrollPercentage > 0 && (
+                                      <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-[#F1F3F4] text-[#3C4043]">
+                                        Scrolled {tab.scrollPercentage}%
+                                      </span>
+                                    )}
+                                  </div>
+
+                                  <h3 className="text-sm font-bold text-[#202124] mt-1 break-words">
+                                    {tab.title}
+                                  </h3>
+
+                                  <div className="text-xs text-[#1A73E8] truncate mt-0.5 font-mono">
+                                    {tab.url}
+                                  </div>
+
+                                  {/* AI Summary & Triage Reason */}
+                                  <div className="mt-2 text-xs text-[#3C4043] bg-[#F8F9FA] border border-[#E8EAED] rounded-xl p-2.5 space-y-1">
+                                    {tab.aiSummary && (
+                                      <div>
+                                        <strong className="text-[#1A73E8]">Page Context:</strong> {tab.aiSummary}
+                                      </div>
+                                    )}
+                                    <div>
+                                      <strong className="text-[#5F6368]">AI Triage Note:</strong> {tab.triageReason}
+                                    </div>
+                                  </div>
+
+                                  {/* Unsaved Drafts / Selected Text Callout */}
+                                  {tab.unsavedDrafts && tab.unsavedDrafts.length > 0 && (
+                                    <div className="mt-2 px-3 py-2 rounded-xl bg-[#FEF7E0] border border-[#FEEFC3] text-xs text-[#B06000]">
+                                      <strong>📝 Unsaved Input Detected on This Tab:</strong>
+                                      <ul className="list-disc list-inside mt-0.5">
+                                        {tab.unsavedDrafts.map((d, di) => (
+                                          <li key={di} className="truncate">{d}</li>
+                                        ))}
+                                      </ul>
+                                    </div>
+                                  )}
+
+                                  {tab.selectedText && (
+                                    <div className="mt-2 px-3 py-1.5 rounded-xl bg-[#E8F0FE] border border-[#D2E3FC] text-xs text-[#174EA6]">
+                                      <strong>🖍️ Highlighted Text:</strong> “{tab.selectedText}”
+                                    </div>
+                                  )}
+                                </div>
+                              </div>
+
+                              {/* Right Actions: Open Real URL + Expand Toggle */}
+                              <div className="flex items-center space-x-1.5 shrink-0">
+                                {tab.url && (tab.url.indexOf('http') === 0) && (
+                                  <a
+                                    href={tab.url}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    onClick={(e) => e.stopPropagation()}
+                                    className="px-2.5 py-1.5 rounded-lg bg-[#E8F0FE] hover:bg-[#D2E3FC] text-[#1A73E8] text-xs font-bold flex items-center space-x-1"
+                                    title="Open this real tab in a new browser tab"
+                                  >
+                                    <span>Open</span>
+                                    <span className="material-symbols-outlined text-sm">open_in_new</span>
+                                  </a>
+                                )}
+                                <span className="material-symbols-outlined text-[#5F6368]">
+                                  {isExpanded ? 'expand_less' : 'expand_more'}
+                                </span>
+                              </div>
+                            </div>
+
+                            {/* Expanded Live DOM Details for This Real Tab */}
+                            {isExpanded && (
+                              <div className="px-4 pb-4 pt-2 border-t border-[#E8EAED] bg-[#F8F9FA] rounded-b-2xl space-y-3 text-xs">
+                                {tab.headings && tab.headings.length > 0 && (
+                                  <div>
+                                    <span className="text-[10px] font-bold uppercase text-[#5F6368] block mb-1">
+                                      📑 Extracted Page Headings (H1 / H2 / H3)
+                                    </span>
+                                    <div className="flex flex-wrap gap-1.5">
+                                      {tab.headings.map((h, hi) => (
+                                        <span key={hi} className="px-2.5 py-1 rounded-lg bg-white border border-[#DADCE0] text-[#202124] font-medium">
+                                          {h}
+                                        </span>
+                                      ))}
+                                    </div>
+                                  </div>
+                                )}
+
+                                {tab.visibleTextSnippet ? (
+                                  <div>
+                                    <span className="text-[10px] font-bold uppercase text-[#5F6368] block mb-1">
+                                      📄 Live Page Text Excerpt Captured from DOM
+                                    </span>
+                                    <div className="bg-white border border-[#DADCE0] rounded-xl p-3 text-[#3C4043] max-h-36 overflow-y-auto leading-relaxed">
+                                      {tab.visibleTextSnippet}
+                                    </div>
+                                  </div>
+                                ) : (
+                                  <div className="text-[#5F6368] italic">
+                                    Browser-protected tab URL ({tab.domain}) — tab title, URL, and activity status captured.
+                                  </div>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* SECTION 2: REAL ACTIVE WINDOW SCREENSHOT CAPTURED BY EXTENSION */}
+                  {activeEpisode.screenshotDataUrl && (
+                    <div className="bg-white border border-[#DADCE0] rounded-2xl p-5 shadow-sm space-y-3">
+                      <div className="flex items-center justify-between">
+                        <div className="flex items-center space-x-2">
+                          <span className="material-symbols-outlined text-[#1A73E8]">screenshot_monitor</span>
+                          <h2 className="text-sm font-extrabold uppercase tracking-wider text-[#202124]">
+                            Active Window Visual Snapshot (Captured via Chrome Extension)
+                          </h2>
+                        </div>
+                        <span className="text-xs text-[#5F6368] font-mono">
+                          Window #{activeEpisode.windowId}
+                        </span>
+                      </div>
+                      <div className="rounded-xl overflow-hidden border border-[#DADCE0] bg-[#F8F9FA]">
+                        <img
+                          src={activeEpisode.screenshotDataUrl}
+                          alt="Captured Active Chrome Tab"
+                          className="w-full max-h-[360px] object-contain"
+                        />
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* ════════════════════════════════════════════════════════════════
+                    RIGHT 5 COLUMNS: AI AVATAR RECAP + DETECTIVE + PROACTIVE PREP + Q&A
+                   ════════════════════════════════════════════════════════════════ */}
+                <div className="lg:col-span-5 flex flex-col space-y-6">
+                  {/* CARD A: 15-SECOND AI EPISODE RECAP PLAYER */}
+                  <div className="bg-white border border-[#DADCE0] rounded-2xl p-5 shadow-sm space-y-4">
+                    <div className="flex items-center justify-between">
+                      <div className="flex items-center space-x-2">
+                        <span className="material-symbols-outlined text-[#EA4335]">record_voice_over</span>
+                        <h2 className="text-sm font-extrabold uppercase tracking-wider text-[#202124]">
+                          AI Episode Audio Recap
+                        </h2>
+                      </div>
+                      <span className={`text-[11px] font-bold px-2.5 py-0.5 rounded-full border ${currentPersonaObj.badgeBg}`}>
+                        {currentPersonaObj.label} ({currentPersonaObj.voice})
+                      </span>
+                    </div>
+
+                    {/* Google Branded Studio Avatar + Script Box */}
+                    <div className="bg-[#F8F9FA] border border-[#E8EAED] rounded-2xl p-4 flex flex-col items-center text-center space-y-3">
+                      <div className="relative flex items-center justify-center">
+                        {isPlayingRecap && (
+                          <div className={`absolute w-24 h-24 rounded-full border-4 ${currentPersonaObj.ringColor} avatar-ring`}></div>
+                        )}
+                        <div className="w-16 h-16 rounded-full bg-[#E8F0FE] border-2 border-[#1A73E8] flex flex-col items-center justify-center shadow-sm">
+                          <span className="material-symbols-outlined text-3xl text-[#1A73E8]">
+                            {currentPersonaObj.icon}
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="w-full bg-white border border-[#DADCE0] rounded-xl p-3 text-left text-xs text-[#3C4043] leading-relaxed max-h-36 overflow-y-auto">
+                        <div className="flex items-center justify-between text-[10px] font-bold uppercase text-[#1A73E8] mb-1">
+                          <span>🎙️ Narration Grounded in Your {allTabs.length} Open Tabs</span>
+                          {isPlayingRecap && <span>00:{String(recapProgressSec).padStart(2, '0')}s</span>}
+                        </div>
+                        <p className="whitespace-pre-line">
+                          {(activeEpisode.scripts && activeEpisode.scripts[selectedPersona]) ||
+                            (activeEpisode.scripts && activeEpisode.scripts.thriller)}
+                        </p>
+                      </div>
+                    </div>
+
+                    {/* Persona Selector Pills */}
+                    <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5">
+                      {PERSONAS.map((p) => {
+                        const active = selectedPersona === p.id;
+                        return (
+                          <button
+                            key={p.id}
+                            onClick={() => {
+                              setSelectedPersona(p.id);
+                              playEpisodeRecap(p.id);
+                            }}
+                            className={`p-2 rounded-xl border text-left transition-all ${
+                              active
+                                ? 'bg-[#E8F0FE] border-[#1A73E8] text-[#174EA6] shadow-sm'
+                                : 'bg-[#F8F9FA] border-[#DADCE0] text-[#5F6368] hover:bg-[#F1F3F4]'
+                            }`}
+                          >
+                            <div className="flex items-center space-x-1">
+                              <span className="material-symbols-outlined text-sm text-[#1A73E8]">{p.icon}</span>
+                              <span className="text-[11px] font-bold truncate">{p.label}</span>
+                            </div>
+                            <span className="text-[9px] text-[#5F6368] block truncate mt-0.5">
+                              {p.voice}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <button
+                      onClick={() => (isPlayingRecap ? stopRecapPlayback() : playEpisodeRecap())}
+                      className={`w-full py-3 px-4 rounded-xl font-extrabold text-xs uppercase tracking-wider flex items-center justify-center space-x-2 shadow-sm transition-all ${
+                        isPlayingRecap
+                          ? 'bg-[#EA4335] hover:bg-[#C5221F] text-white'
+                          : 'bg-[#1A73E8] hover:bg-[#1557B0] text-white'
+                      }`}
+                    >
+                      <span className="material-symbols-outlined text-lg">
+                        {isPlayingRecap ? 'stop_circle' : 'play_arrow'}
+                      </span>
+                      <span>
+                        {isPlayingRecap
+                          ? 'Stop Audio Recap'
+                          : `Play "${currentPersonaObj.label}" Recap`}
+                      </span>
+                    </button>
+                  </div>
+
+                  {/* CARD B: AUTONOMOUS CROSS-TAB DETECTIVE SUMMARY */}
+                  <div className="bg-white border border-[#DADCE0] rounded-2xl p-5 shadow-sm space-y-3">
+                    <div className="flex items-center justify-between">
+                      <div className="flex items-center space-x-2">
+                        <span className="material-symbols-outlined text-[#F9AB00]">psychology</span>
+                        <h2 className="text-sm font-extrabold uppercase tracking-wider text-[#202124]">
+                          Cross-Tab Detective Inference
+                        </h2>
+                      </div>
+                      <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-[#FEF7E0] text-[#B06000] border border-[#FEEFC3]">
+                        workspace_detective_agent
+                      </span>
+                    </div>
+
+                    <div className="space-y-2.5 text-xs">
+                      <div className="bg-[#F8F9FA] border border-[#E8EAED] rounded-xl p-3">
+                        <span className="text-[10px] font-bold uppercase text-[#1A73E8] block mb-0.5">
+                          🎯 What You Were Working On Across Tabs
+                        </span>
+                        <p className="text-[#202124] leading-relaxed">
+                          {activeEpisode.detectiveSummary && activeEpisode.detectiveSummary.whatYouWereDoing}
+                        </p>
+                      </div>
+
+                      <div className="bg-[#FCE8E6]/60 border border-[#FAD2CF] rounded-xl p-3">
+                        <span className="text-[10px] font-bold uppercase text-[#C5221F] block mb-0.5">
+                          🛑 Where You Paused / Key Focus Point
+                        </span>
+                        <p className="text-[#202124] leading-relaxed">
+                          {activeEpisode.detectiveSummary && activeEpisode.detectiveSummary.whereYouGotStuck}
+                        </p>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <div className="bg-[#F8F9FA] border border-[#E8EAED] rounded-xl p-3">
+                          <span className="text-[10px] font-bold uppercase text-[#B06000] block mb-0.5">
+                            🔍 Context & Connection
+                          </span>
+                          <p className="text-[#3C4043] text-[11px] leading-snug">
+                            {activeEpisode.detectiveSummary && activeEpisode.detectiveSummary.rootCause}
+                          </p>
+                        </div>
+                        <div className="bg-[#F8F9FA] border border-[#E8EAED] rounded-xl p-3">
+                          <span className="text-[10px] font-bold uppercase text-[#137333] block mb-0.5">
+                            📝 Unsaved Inputs & Highlights
+                          </span>
+                          <p className="text-[#3C4043] text-[11px] leading-snug">
+                            {activeEpisode.detectiveSummary && activeEpisode.detectiveSummary.unsavedWorkDetected}
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* CARD C: PROACTIVE AI NEXT-STEP / SOLUTION PREP */}
+                  {activeEpisode.proactiveFix && (
+                    <div className="bg-white border border-[#DADCE0] rounded-2xl p-5 shadow-sm space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center space-x-2">
+                          <span className="material-symbols-outlined text-[#1E8E3E]">auto_fix_high</span>
+                          <div>
+                            <h2 className="text-sm font-extrabold uppercase tracking-wider text-[#202124]">
+                              {activeEpisode.proactiveFix.title}
+                            </h2>
+                            <p className="text-[11px] text-[#5F6368]">
+                              Target Tab: <strong className="text-[#137333]">{activeEpisode.proactiveFix.targetFile}</strong>
+                            </p>
+                          </div>
+                        </div>
+                        <button
+                          onClick={() => copyText(activeEpisode.proactiveFix.fixedSnippet, 'fix')}
+                          className="px-3 py-1.5 rounded-lg bg-[#1E8E3E] hover:bg-[#137333] text-white text-xs font-bold flex items-center space-x-1 shadow-sm"
+                        >
+                          <span className="material-symbols-outlined text-sm">content_copy</span>
+                          <span>{copiedBadge === 'fix' ? 'Copied!' : 'Copy Output'}</span>
+                        </button>
+                      </div>
+
+                      <div className="bg-[#E6F4EA]/60 border border-[#CEEAD6] rounded-xl p-3 font-mono text-xs text-[#137333] whitespace-pre-wrap break-words">
+                        {activeEpisode.proactiveFix.fixedSnippet}
+                      </div>
+                      <p className="text-xs text-[#3C4043]">
+                        <strong className="text-[#137333]">AI Note:</strong> {activeEpisode.proactiveFix.explanation}
+                      </p>
+                    </div>
+                  )}
+
+                  {/* CARD D: FIRST 5 MINUTES CHECKLIST + HITL FOLLOW-UP DRAFT */}
+                  <div className="bg-white border border-[#DADCE0] rounded-2xl p-5 shadow-sm space-y-4">
+                    <div>
+                      <div className="flex items-center justify-between mb-2">
+                        <span className="text-xs font-extrabold uppercase tracking-wider text-[#202124] flex items-center space-x-1.5">
+                          <span className="material-symbols-outlined text-[#1A73E8] text-base">checklist</span>
+                          <span>First 5 Minutes Resume Checklist</span>
+                        </span>
+                      </div>
+                      <div className="space-y-2">
+                        {(activeEpisode.firstFiveMinutesChecklist || []).map((item, idx) => {
+                          const key = `${activeEpisode.id}-${idx}`;
+                          const done = Boolean(checkedTasks[key]);
+                          return (
+                            <label
+                              key={key}
+                              onClick={() =>
+                                setCheckedTasks((prev) =>
+                                  Object.assign({}, prev, { [key]: !done })
+                                )
+                              }
+                              className={`flex items-start space-x-2.5 p-2.5 rounded-xl border cursor-pointer transition-all text-xs ${
+                                done
+                                  ? 'bg-[#E6F4EA] border-[#CEEAD6] text-[#137333] line-through'
+                                  : 'bg-[#F8F9FA] border-[#E8EAED] text-[#202124] hover:border-[#DADCE0]'
+                              }`}
+                            >
+                              <input
+                                type="checkbox"
+                                checked={done}
+                                onChange={() => {}}
+                                className="mt-0.5 accent-[#1E8E3E] rounded"
+                              />
+                              <span>{item}</span>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* HITL Draft */}
+                    <div className="pt-3 border-t border-[#E8EAED]">
+                      <div className="flex items-center justify-between mb-1.5">
+                        <span className="text-xs font-extrabold uppercase tracking-wider text-[#B06000] flex items-center space-x-1">
+                          <span className="material-symbols-outlined text-sm">mark_chat_unread</span>
+                          <span>Draft Share / Follow-Up Message (HITL)</span>
+                        </span>
+                        <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-[#FEF7E0] text-[#B06000] border border-[#FEEFC3]">
+                          Editable
+                        </span>
+                      </div>
+                      <textarea
+                        rows={2}
+                        value={blockerDraftText}
+                        onChange={(e) => setBlockerDraftText(e.target.value)}
+                        className="w-full bg-[#F8F9FA] border border-[#DADCE0] rounded-xl p-2.5 text-xs text-[#202124] focus:outline-none focus:border-[#1A73E8]"
+                      />
+                      <div className="flex items-center justify-between mt-2">
+                        <div className="flex space-x-1.5">
+                          <button
+                            onClick={() => handleAskQuestion(null, 'Make the follow-up message shorter and more direct.')}
+                            className="px-2.5 py-1 rounded-lg bg-[#F1F3F4] hover:bg-[#E8EAED] text-[10px] font-bold text-[#3C4043]"
+                          >
+                            ⚡ Make Concise
+                          </button>
+                        </div>
+                        <button
+                          onClick={() => copyText(blockerDraftText, 'ping')}
+                          className="px-3.5 py-1.5 rounded-xl bg-[#1A73E8] hover:bg-[#1557B0] text-white font-bold text-xs flex items-center space-x-1 shadow-sm"
+                        >
+                          <span className="material-symbols-outlined text-sm">content_copy</span>
+                          <span>{copiedBadge === 'ping' ? 'Copied!' : 'Approve & Copy'}</span>
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* CARD E: ASK ABOUT YOUR CAPTURED TABS (ADK Q&A) */}
+                  <div className="bg-white border border-[#DADCE0] rounded-2xl p-5 shadow-sm space-y-3">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-extrabold uppercase tracking-wider text-[#202124] flex items-center space-x-1.5">
+                        <span className="material-symbols-outlined text-[#1A73E8] text-base">forum</span>
+                        <span>Ask About Your Open Tabs (ADK Q&A)</span>
+                      </span>
+                    </div>
+
+                    <div className="flex flex-wrap gap-1.5">
+                      {[
+                        'Summarize all my open tabs',
+                        'Which tabs can I safely close?',
+                        'What was my main focus tab?'
+                      ].map((chip) => (
+                        <button
+                          key={chip}
+                          onClick={() => handleAskQuestion(null, chip)}
+                          className="text-[11px] px-2.5 py-1 rounded-full bg-[#E8F0FE] hover:bg-[#D2E3FC] text-[#1A73E8] font-semibold"
+                        >
+                          {chip}
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="space-y-2 max-h-44 overflow-y-auto pr-1">
+                      {qaMessages.map((m, i) => (
+                        <div
+                          key={i}
+                          className={`p-2.5 rounded-xl text-xs leading-relaxed ${
+                            m.role === 'user'
+                              ? 'bg-[#E8F0FE] text-[#174EA6] ml-6 font-medium'
+                              : 'bg-[#F8F9FA] border border-[#E8EAED] text-[#202124] mr-4'
+                          }`}
+                        >
+                          <span className="text-[9px] font-bold uppercase block text-[#1A73E8] mb-0.5">
+                            {m.role === 'user' ? 'You' : 'Previously On… AI'}
+                          </span>
+                          {m.text}
+                        </div>
+                      ))}
+                      {isAskingQa && (
+                        <div className="text-xs text-[#1A73E8] font-semibold animate-pulse px-2">
+                          ADK Agent analyzing your captured tabs...
+                        </div>
+                      )}
+                    </div>
+
+                    <form onSubmit={handleAskQuestion} className="flex items-center space-x-2">
+                      <input
+                        type="text"
+                        value={qaInput}
+                        onChange={(e) => setQaInput(e.target.value)}
+                        placeholder="Ask anything about your captured window tabs..."
+                        className="flex-1 bg-[#F8F9FA] border border-[#DADCE0] rounded-xl px-3 py-2 text-xs text-[#202124] focus:outline-none focus:border-[#1A73E8]"
+                      />
+                      <button
+                        type="submit"
+                        className="p-2 rounded-xl bg-[#1A73E8] hover:bg-[#1557B0] text-white flex items-center justify-center"
+                      >
+                        <span className="material-symbols-outlined text-base">send</span>
+                      </button>
+                    </form>
+                  </div>
+                </div>
+              </div>
+            </main>
+          )}
+        </div>
+      );
+    }
+
+    function App() {
+      return (
+        <MemoryRouter>
+          <Routes>
+            <Route path="/" element={<HomePage />} />
+          </Routes>
+        </MemoryRouter>
+      );
+    }
+
+    const root = createRoot(document.getElementById('root'));
+    root.render(<App />);
+  </script>
+</body>
+</html>

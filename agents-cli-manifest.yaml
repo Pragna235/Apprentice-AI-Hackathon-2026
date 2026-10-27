@@ -1,0 +1,13 @@
+name: "previously-on-demo"
+acli_version: "1.2.1"
+agent_directory: "backend"
+region: "us-east1"
+base_template: "adk"
+generated_at: "2026-10-27T12:30:00.000000+00:00"
+language: "python"
+create_params:
+  deployment_target: "agent_runtime"
+  session_type: "none"
+  cicd_runner: "skip"
+  is_a2a: true
+  agent_guidance_filename: "GEMINI.md"
