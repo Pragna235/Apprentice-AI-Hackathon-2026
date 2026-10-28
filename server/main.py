@@ -48,6 +48,7 @@ from backend.tools import (
     remove_tabs_from_episode,
     save_episode_audio_cache,
     select_active_episode,
+    set_checked_items,
     update_task_or_blocker_draft,
 )
 
@@ -80,10 +81,25 @@ def _email_from_headers(headers) -> str:
     return email or DEFAULT_USER
 
 
+# In production (Cloud Storage configured), never fall back to a shared anonymous workspace.
+REQUIRE_IDENTITY = bool(os.environ.get("CHECKPOINTS_BUCKET", "").strip())
+
+
 @app.middleware("http")
 async def scope_request_to_user(request: Request, call_next):
     """Scopes every API call to the IAP-authenticated user so dashboards are private per employee."""
-    token = current_user_email.set(_email_from_headers(request.headers))
+    email = _email_from_headers(request.headers)
+    if (
+        REQUIRE_IDENTITY
+        and email == DEFAULT_USER
+        and request.url.path.startswith("/api/")
+        and request.url.path != "/api/extension.zip"
+    ):
+        return JSONResponse(
+            {"success": False, "error": "Sign-in required. Open the dashboard through IAP."},
+            status_code=401,
+        )
+    token = current_user_email.set(email)
     try:
         return await call_next(request)
     finally:
@@ -182,6 +198,14 @@ async def api_get_episode(episode_id: str):
     if not episode:
         return JSONResponse({"success": False, "error": "Not found"}, status_code=404)
     return JSONResponse({"success": True, "episode": episode})
+
+
+@app.post("/api/episodes/{episode_id}/checklist")
+async def api_set_checklist(episode_id: str, request: Request):
+    """Persists which Priority Checklist items are ticked off for a freeze."""
+    body = await request.json()
+    indices = body.get("checkedItems", [])
+    return JSONResponse(await asyncio.to_thread(set_checked_items, episode_id, indices))
 
 
 @app.delete("/api/episodes/{episode_id}")
@@ -435,6 +459,9 @@ USER QUESTION:
 async def websocket_endpoint(websocket: WebSocket):
     await websocket.accept()
     ws_user = _email_from_headers(websocket.headers)
+    if REQUIRE_IDENTITY and ws_user == DEFAULT_USER:
+        await websocket.close(code=4401)
+        return
     current_user_email.set(ws_user)
     connected_websockets.setdefault(ws_user, set()).add(websocket)
     print("Previously On... React client connected to Live Avatar WebSocket.")

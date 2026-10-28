@@ -203,6 +203,17 @@ def remove_tabs_from_episode(episode_id: str, tab_ids: list[str]) -> dict[str, A
     return {"success": True, "episode": _summarize(ep)}
 
 
+def set_checked_items(episode_id: str, checked_indices: list[int]) -> dict[str, Any]:
+    """Saves which Priority Checklist items the user has ticked off for a freeze."""
+    ep = get_episode(episode_id)
+    if not ep:
+        return {"success": False, "error": "Episode not found"}
+    total = len(ep.get("firstFiveMinutesChecklist") or [])
+    ep["checkedItems"] = sorted({int(i) for i in checked_indices if 0 <= int(i) < max(total, 1)})
+    _write_json(_episode_key(episode_id), ep)
+    return {"success": True, "checkedItems": ep["checkedItems"]}
+
+
 def save_episode_audio_cache(episode_id: str, audio_base64: str, mime_type: str = "audio/wav") -> None:
     """Caches synthesized TTS audio on the episode so subsequent plays are instantaneous."""
     ep = get_episode(episode_id)

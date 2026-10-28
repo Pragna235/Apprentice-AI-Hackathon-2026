@@ -239,7 +239,7 @@
 
     // ── FREEZE CALENDAR: pick a date, then a freeze from that day ─────────────
     function FreezeCalendar(props) {
-      const { episodes, selectedId, onSelect, onDelete } = props;
+      const { episodes, selectedId, onSelect, onDelete, onDeleteAll } = props;
       const [open, setOpen] = useState(false);
       const selectedEp = episodes.find((e) => e.id === selectedId) || episodes[0];
       const initialDay = freezeDate(selectedEp) || new Date();
@@ -356,6 +356,18 @@
                   })}
                 </div>
                 <p className="text-[10px] text-[#5F6368] mt-2">Highlighted days have freezes.</p>
+                {onDeleteAll && (
+                  <button
+                    onClick={() => {
+                      setOpen(false);
+                      onDeleteAll();
+                    }}
+                    className="mt-3 text-[10px] font-bold text-[#C5221F] hover:underline flex items-center space-x-1"
+                  >
+                    <span className="material-symbols-outlined text-xs">delete_forever</span>
+                    <span>Delete all history</span>
+                  </button>
+                )}
               </div>
 
               {/* Freezes on the picked day */}
@@ -392,7 +404,7 @@
                           <button
                             onClick={(e) => {
                               e.stopPropagation();
-                              onDelete(ep.id);
+                              if (window.confirm('Permanently delete this freeze?')) onDelete(ep.id);
                             }}
                             className="opacity-0 group-hover:opacity-100 w-6 h-6 rounded-full hover:bg-[#FCE8E6] flex items-center justify-center shrink-0"
                             title="Delete this freeze"
@@ -431,6 +443,8 @@
       const [highlightedNotice, setHighlightedNotice] = useState('');
       const [checkedTasks, setCheckedTasks] = useState({});
       const [userEmail, setUserEmail] = useState('');
+      const [showHome, setShowHome] = useState(false);
+      const [authError, setAuthError] = useState(false);
 
       useEffect(() => {
         fetch('/api/me')
@@ -495,7 +509,10 @@
       const fetchEpisodes = useCallback(() => {
         setIsLoading(true);
         fetch('/api/episodes')
-          .then((res) => res.json())
+          .then((res) => {
+            setAuthError(res.status === 401);
+            return res.json();
+          })
           .then((data) => {
             if (data && data.success && Array.isArray(data.episodes)) {
               const summaries = data.episodes;
@@ -532,8 +549,8 @@
       }, [episodes, selectedEpId]);
 
       // Only a fully-loaded freeze (with tabs) drives the dashboard
-      const activeEpisode = selectedSummary && selectedSummary.tabs ? selectedSummary : null;
-      const isLoadingFreeze = Boolean(selectedSummary && !selectedSummary.tabs);
+      const activeEpisode = !showHome && selectedSummary && selectedSummary.tabs ? selectedSummary : null;
+      const isLoadingFreeze = Boolean(!showHome && selectedSummary && !selectedSummary.tabs);
 
       // Remember the selected freeze and fetch its full details when needed
       useEffect(() => {
@@ -582,6 +599,7 @@
               stopAudioPlayback();
               setEpisodes((prev) => [packet.episode, ...prev.filter((e) => e.id !== packet.episode.id)]);
               setSelectedEpId(packet.episode.id);
+              setShowHome(false);
               setHighlightedNotice(
                 `✅ Captured Chrome Window #${packet.episode.windowId} (${(packet.episode.tabs || []).length} Open Tabs)`
               );
@@ -915,12 +933,44 @@
         });
       };
 
-      const handleClearAllEpisodes = () => {
+      // Tick / untick a Priority Checklist item and save it so it survives refreshes
+      const handleToggleChecklistItem = (idx, nextDone) => {
+        if (!activeEpisode) return;
+        const epId = activeEpisode.id;
+        const current = activeEpisode.checkedItems || [];
+        const next = nextDone
+          ? current.filter((i) => i !== idx).concat([idx]).sort()
+          : current.filter((i) => i !== idx);
+        setEpisodes((prev) =>
+          prev.map((ep) => (ep.id === epId ? Object.assign({}, ep, { checkedItems: next }) : ep))
+        );
+        fetch('/api/episodes/' + encodeURIComponent(epId) + '/checklist', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ checkedItems: next })
+        }).catch(() => {});
+      };
+
+      // Home = leave the current freeze and see all past freezes (nothing is deleted)
+      const handleGoHome = () => {
+        stopAudioPlayback();
+        setShowHome(true);
+      };
+
+      const handleOpenFreeze = (episodeId) => {
+        setSelectedEpId(episodeId);
+        setShowHome(false);
+      };
+
+      // Permanently deletes every freeze from storage (asks first)
+      const handleDeleteAllHistory = () => {
+        if (!window.confirm('Permanently delete ALL your saved freezes? This cannot be undone.')) return;
         stopAudioPlayback();
         fetch('/api/episodes', { method: 'DELETE' })
           .then(() => {
             setEpisodes([]);
             setSelectedEpId('');
+            setShowHome(false);
           })
           .catch(() => {});
       };
@@ -1008,8 +1058,9 @@
                   <FreezeCalendar
                     episodes={episodes}
                     selectedId={selectedSummary ? selectedSummary.id : ''}
-                    onSelect={setSelectedEpId}
+                    onSelect={handleOpenFreeze}
                     onDelete={handleDeleteFreeze}
+                    onDeleteAll={handleDeleteAllHistory}
                   />
                 )}
 
@@ -1040,13 +1091,14 @@
                   <span>Refresh</span>
                 </button>
 
-                {episodes.length > 0 && (
+                {episodes.length > 0 && !showHome && (
                   <button
-                    onClick={handleClearAllEpisodes}
-                    className="px-3 py-1.5 rounded-xl bg-white hover:bg-[#FCE8E6] border border-[#DADCE0] text-xs font-bold text-[#C5221F] flex items-center space-x-1"
+                    onClick={handleGoHome}
+                    className="px-3 py-1.5 rounded-xl bg-white hover:bg-[#F1F3F4] border border-[#DADCE0] text-xs font-bold text-[#3C4043] flex items-center space-x-1"
+                    title="Back to all your past freezes (nothing is deleted)"
                   >
-                    <span className="material-symbols-outlined text-sm">delete</span>
-                    <span>Clear</span>
+                    <span className="material-symbols-outlined text-sm text-[#1A73E8]">home</span>
+                    <span>Home</span>
                   </button>
                 )}
               </div>
@@ -1111,8 +1163,100 @@
             </main>
           )}
 
+          {/* SIGN-IN REQUIRED */}
+          {authError && (
+            <main className="flex-1 max-w-xl w-full mx-auto p-8 flex items-center justify-center">
+              <div className="bg-white border border-[#DADCE0] rounded-3xl p-8 shadow-sm w-full text-center space-y-3">
+                <span className="material-symbols-outlined text-3xl text-[#C5221F]">lock</span>
+                <h1 className="text-lg font-extrabold text-[#202124]">Sign-in required</h1>
+                <p className="text-xs text-[#5F6368]">
+                  Your workspace is private. Open this dashboard with your Google account to see your freezes.
+                </p>
+              </div>
+            </main>
+          )}
+
+          {/* HOME: ALL PAST FREEZES (reachable any time via the Home button) */}
+          {!authError && showHome && episodes.length > 0 && (
+            <main className="flex-1 max-w-4xl w-full mx-auto p-6 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h1 className="text-lg font-extrabold text-[#202124]">Your Freezes</h1>
+                  <p className="text-xs text-[#5F6368]">
+                    Open any past freeze to review it, or click the ❄️ extension icon to take a new one.
+                  </p>
+                </div>
+                <button
+                  onClick={handleDeleteAllHistory}
+                  className="px-3 py-1.5 rounded-xl bg-white hover:bg-[#FCE8E6] border border-[#DADCE0] text-xs font-bold text-[#C5221F] flex items-center space-x-1"
+                >
+                  <span className="material-symbols-outlined text-sm">delete_forever</span>
+                  <span>Delete All History</span>
+                </button>
+              </div>
+
+              {(() => {
+                const groups = [];
+                const seen = {};
+                episodes.forEach((ep) => {
+                  const d = freezeDate(ep);
+                  const k = d ? dayKey(d) : 'unknown';
+                  if (!seen[k]) {
+                    seen[k] = { key: k, date: d, items: [] };
+                    groups.push(seen[k]);
+                  }
+                  seen[k].items.push(ep);
+                });
+                return groups.map((g) => (
+                  <div key={g.key} className="bg-white border border-[#DADCE0] rounded-2xl p-4 shadow-sm space-y-2">
+                    <span className="text-[11px] font-extrabold uppercase text-[#5F6368] block">
+                      {g.date
+                        ? g.date.toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })
+                        : 'Older freezes'}
+                    </span>
+                    {g.items.map((ep) => {
+                      const d = freezeDate(ep);
+                      return (
+                        <div
+                          key={ep.id}
+                          onClick={() => handleOpenFreeze(ep.id)}
+                          className="group flex items-center justify-between gap-3 p-3 rounded-xl border border-[#E8EAED] hover:border-[#1A73E8] hover:bg-[#F8FBFF] cursor-pointer"
+                        >
+                          <div className="flex items-center space-x-3 min-w-0">
+                            <span className="text-xs font-extrabold text-[#1A73E8] w-16 shrink-0">
+                              {d ? formatClock(d) : ''}
+                            </span>
+                            <div className="min-w-0">
+                              <div className="text-sm font-bold text-[#202124] truncate">{ep.episodeTitle || 'Freeze'}</div>
+                              <div className="text-[11px] text-[#5F6368]">
+                                {ep.tabCount || (ep.tabs || []).length} tabs · {formatRelative(ep)}
+                              </div>
+                            </div>
+                          </div>
+                          <div className="flex items-center space-x-2 shrink-0">
+                            <button
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                if (window.confirm('Permanently delete this freeze?')) handleDeleteFreeze(ep.id);
+                              }}
+                              className="opacity-0 group-hover:opacity-100 w-7 h-7 rounded-full hover:bg-[#FCE8E6] flex items-center justify-center"
+                              title="Delete this freeze"
+                            >
+                              <span className="material-symbols-outlined text-sm text-[#C5221F]">delete</span>
+                            </button>
+                            <span className="px-3 py-1.5 rounded-xl bg-[#1A73E8] text-white text-xs font-bold">Open</span>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                ));
+              })()}
+            </main>
+          )}
+
           {/* EMPTY STATE (no freezes yet) */}
-          {!isLoading && episodes.length === 0 && (
+          {!authError && !isLoading && episodes.length === 0 && (
             <main className="flex-1 max-w-3xl w-full mx-auto p-8 flex flex-col items-center justify-center">
               <div className="bg-white border border-[#DADCE0] rounded-3xl p-8 shadow-sm w-full text-center space-y-5">
                 <div className="w-14 h-14 rounded-2xl bg-[#E8F0FE] border border-[#D2E3FC] flex items-center justify-center mx-auto text-[#1A73E8]">
@@ -1416,13 +1560,11 @@
                     <div className="space-y-2">
                       {(activeEpisode.firstFiveMinutesChecklist || []).slice(0, 4).map((item, idx) => {
                         const key = `${activeEpisode.id}-${idx}`;
-                        const done = Boolean(checkedTasks[key]);
+                        const done = (activeEpisode.checkedItems || []).indexOf(idx) !== -1;
                         return (
-                          <label
+                          <div
                             key={key}
-                            onClick={() =>
-                              setCheckedTasks((prev) => Object.assign({}, prev, { [key]: !done }))
-                            }
+                            onClick={() => handleToggleChecklistItem(idx, !done)}
                             className={`flex items-start space-x-2.5 p-2.5 rounded-xl border cursor-pointer text-xs transition-all ${
                               done
                                 ? 'bg-[#E6F4EA] border-[#CEEAD6] text-[#137333] line-through'
@@ -1436,7 +1578,7 @@
                               className="accent-[#1E8E3E] rounded mt-0.5 shrink-0"
                             />
                             <span className="leading-snug font-medium">{item}</span>
-                          </label>
+                          </div>
                         );
                       })}
                     </div>
