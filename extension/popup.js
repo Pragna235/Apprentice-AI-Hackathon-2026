@@ -271,7 +271,8 @@ async function freezeCurrentWindow() {
     statusEl.textContent = "2/3 Capturing active window visual snapshot...";
     let screenshotDataUrl = "";
     try {
-      screenshotDataUrl = await chrome.tabs.captureVisibleTab(currentWindowId, { format: "png" });
+      // JPEG keeps the snapshot small enough to load instantly on the dashboard
+      screenshotDataUrl = await chrome.tabs.captureVisibleTab(currentWindowId, { format: "jpeg", quality: 70 });
     } catch (e) {
       console.warn("captureVisibleTab notice:", e);
     }
@@ -297,6 +298,8 @@ async function freezeCurrentWindow() {
         tabs: enrichedTabs,
         stickyNotes,
         screenshotDataUrl,
+        screenshotTabTitle: (currentTabs.find((t) => t.active) || {}).title || "",
+        screenshotTabUrl: (currentTabs.find((t) => t.active) || {}).url || "",
       }),
     });
 

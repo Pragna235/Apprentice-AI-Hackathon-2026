@@ -624,6 +624,7 @@ STRICT RULES:
             ],
         )[:4],
         "screenshotDataUrl": screenshot_data_url,
+        "screenshotTabTitle": str(sanitized.get("screenshotTabTitle") or (active_tab or {}).get("title", ""))[:200],
         "privacyReport": privacy_report,
     }
 
