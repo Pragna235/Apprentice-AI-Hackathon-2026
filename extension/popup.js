@@ -58,42 +58,124 @@ function getDomain(url) {
   }
 }
 
-function isDashboardSelfTab(tab, serverUrl) {
-  if (!tab || !tab.url || !serverUrl) return false;
-  return tab.url.startsWith(serverUrl);
+function normalizeUrlForMatch(url) {
+  if (!url || typeof url !== "string") return "";
+  return url.split("#")[0].split("?")[0].replace(/\/+$/, "").trim().toLowerCase();
 }
 
-async function scanCurrentWindow() {
-  const serverUrl = document.getElementById("server-url").value.replace(/\/$/, "");
+function isDashboardSelfTab(tab, serverUrl) {
+  if (!tab || !tab.url) return false;
+  if (serverUrl && tab.url.startsWith(serverUrl)) return true;
+  return (
+    tab.url.includes("previously-on-frontend") ||
+    tab.url.includes("localhost:8080") ||
+    tab.url.includes("127.0.0.1:8080")
+  );
+}
 
-  // Drain any pending tab close/reopen actions queued from the Dashboard
+function findMatchingBrowserTab(allBrowserTabs, item, excludedIds, serverUrl) {
+  const candidates = allBrowserTabs.filter(
+    (t) => t && t.id && !excludedIds.has(t.id) && !isDashboardSelfTab(t, serverUrl)
+  );
+  if (item.chromeTabId !== undefined && item.chromeTabId !== null && item.chromeTabId !== "") {
+    const byId = candidates.find((t) => t.id === Number(item.chromeTabId));
+    if (byId) return byId;
+  }
+  if (item.url) {
+    const norm = normalizeUrlForMatch(item.url);
+    const byUrl =
+      candidates.find((t) => t.url === item.url) ||
+      candidates.find((t) => t.url && t.url.split("#")[0] === item.url.split("#")[0]) ||
+      (norm ? candidates.find((t) => t.url && normalizeUrlForMatch(t.url) === norm) : null);
+    if (byUrl) return byUrl;
+  }
+  if (item.title) {
+    const cleanTitle = item.title.trim().toLowerCase();
+    const byTitle =
+      candidates.find((t) => (t.title || "").trim().toLowerCase() === cleanTitle) ||
+      (cleanTitle.length >= 4
+        ? candidates.find((t) => {
+            const tt = (t.title || "").trim().toLowerCase();
+            return tt.length >= 4 && (tt.includes(cleanTitle) || cleanTitle.includes(tt));
+          })
+        : null);
+    if (byTitle) return byTitle;
+  }
+  return null;
+}
+
+async function ensureDashboardBridgeAndDrainQueue(serverUrl) {
+  // 1. Inject content_bridge.js into any open Dashboard tabs so Close buttons work live
+  try {
+    const allTabs = await chrome.tabs.query({});
+    for (const t of allTabs) {
+      if (t.id && isDashboardSelfTab(t, serverUrl)) {
+        chrome.scripting
+          .executeScript({
+            target: { tabId: t.id },
+            files: ["content_bridge.js"],
+          })
+          .catch(() => {});
+      }
+    }
+  } catch (e) {}
+
+  // 2. Drain any pending tab close/reopen actions queued from the Dashboard
   try {
     const actResp = await fetch(`${serverUrl}/api/pending-tab-actions`, { credentials: "include" });
     if (actResp.ok) {
       const actData = await actResp.json();
       if (actData && Array.isArray(actData.actions) && actData.actions.length > 0) {
         const allBrowserTabs = await chrome.tabs.query({});
+        const excludedIds = new Set();
         for (const act of actData.actions) {
-          if (act.action === "CLOSE_TABS" && Array.isArray(act.tabs)) {
+          if (act.action === "CLOSE_TAB") {
+            const target = findMatchingBrowserTab(allBrowserTabs, act, excludedIds, serverUrl);
+            if (target && target.id) {
+              excludedIds.add(target.id);
+              try {
+                await chrome.tabs.remove(target.id);
+              } catch (e) {}
+            }
+          } else if (act.action === "CLOSE_TABS" && Array.isArray(act.tabs)) {
             for (const item of act.tabs) {
-              const target =
-                allBrowserTabs.find((t) => item.chromeTabId && t.id === Number(item.chromeTabId)) ||
-                allBrowserTabs.find((t) => item.url && t.url && t.url.split("#")[0] === item.url.split("#")[0]) ||
-                allBrowserTabs.find((t) => item.title && t.title === item.title);
+              const target = findMatchingBrowserTab(allBrowserTabs, item, excludedIds, serverUrl);
               if (target && target.id) {
-                try { await chrome.tabs.remove(target.id); } catch (e) {}
+                excludedIds.add(target.id);
+                try {
+                  await chrome.tabs.remove(target.id);
+                } catch (e) {}
               }
             }
           } else if (act.action === "REOPEN_TABS" && Array.isArray(act.tabs)) {
             for (let i = 0; i < act.tabs.length; i++) {
               const u = act.tabs[i].url;
               if (u && (u.startsWith("http://") || u.startsWith("https://"))) {
-                try { await chrome.tabs.create({ url: u, active: i === 0 }); } catch (e) {}
+                try {
+                  await chrome.tabs.create({ url: u, active: i === 0 });
+                } catch (e) {}
               }
             }
           }
         }
       }
+    }
+  } catch (e) {}
+}
+
+async function scanCurrentWindow() {
+  const serverUrl = document.getElementById("server-url").value.replace(/\/$/, "");
+
+  await ensureDashboardBridgeAndDrainQueue(serverUrl);
+
+  // If the extension was originally loaded at v1.0.0 before background.js was added to manifest.json,
+  // reload the extension runtime once so Chrome registers the background service worker permanently.
+  try {
+    const manifest = chrome.runtime.getManifest();
+    if (!manifest.background && !sessionStorage.getItem("reloaded_manifest_v130")) {
+      sessionStorage.setItem("reloaded_manifest_v130", "1");
+      chrome.runtime.reload();
+      return;
     }
   } catch (e) {}
 
@@ -121,7 +203,9 @@ async function scanCurrentWindow() {
       const img = document.createElement("img");
       img.src = t.favIconUrl;
       img.className = "tab-favicon";
-      img.onerror = () => { img.style.display = "none"; };
+      img.onerror = () => {
+        img.style.display = "none";
+      };
       left.appendChild(img);
     } else {
       const iconSpan = document.createElement("span");
@@ -248,6 +332,7 @@ async function freezeCurrentWindow() {
 
     const data = await resp.json();
     if (data && data.success) {
+      await ensureDashboardBridgeAndDrainQueue(serverUrl);
       statusEl.style.color = "#137333";
       statusEl.textContent = `✅ Captured ${enrichedTabs.length} tabs! Click "Open Dashboard" below.`;
       openBtn.classList.add("ready-highlight");
@@ -267,7 +352,7 @@ async function freezeCurrentWindow() {
 async function openOrFocusDashboard() {
   const serverUrl = document.getElementById("server-url").value.replace(/\/$/, "");
   const allTabs = await chrome.tabs.query({});
-  const existingTab = allTabs.find((t) => t.url && t.url.startsWith(serverUrl));
+  const existingTab = allTabs.find((t) => isDashboardSelfTab(t, serverUrl));
   if (existingTab && existingTab.id) {
     await chrome.tabs.update(existingTab.id, { active: true });
     await chrome.windows.update(existingTab.windowId, { focused: true });

@@ -204,31 +204,6 @@ CHECKPOINT_RESPONSE_SCHEMA = {
                 "unsavedWorkDetected",
             ],
         },
-        "proactiveFix": {
-            "type": "OBJECT",
-            "properties": {
-                "title": {"type": "STRING", "description": "Short 4-6 word title for the prepared solution or next step."},
-                "type": {"type": "STRING"},
-                "targetFile": {"type": "STRING"},
-                "brokenSnippet": {"type": "STRING"},
-                "fixedSnippet": {
-                    "type": "STRING",
-                    "description": "Concise ready-to-use code fix, formula, or draft completion (max 4 lines).",
-                },
-                "explanation": {
-                    "type": "STRING",
-                    "description": "1 short sentence (max 14 words).",
-                },
-            },
-            "required": [
-                "title",
-                "type",
-                "targetFile",
-                "brokenSnippet",
-                "fixedSnippet",
-                "explanation",
-            ],
-        },
         "triagedTabs": {
             "type": "ARRAY",
             "items": {
@@ -252,27 +227,13 @@ CHECKPOINT_RESPONSE_SCHEMA = {
             "description": "3 to 4 concrete, high-priority 'Things To Be Done' checklist items (max 12 words each) naming the exact task/tab to finish and any deadline.",
             "items": {"type": "STRING"},
         },
-        "blockerPing": {
-            "type": "OBJECT",
-            "properties": {
-                "recipientName": {"type": "STRING"},
-                "channel": {"type": "STRING"},
-                "draftMessage": {
-                    "type": "STRING",
-                    "description": "1-2 short sentences max.",
-                },
-            },
-            "required": ["recipientName", "channel", "draftMessage"],
-        },
     },
     "required": [
         "episodeTitle",
         "assistantScript",
         "detectiveSummary",
-        "proactiveFix",
         "triagedTabs",
         "firstFiveMinutesChecklist",
-        "blockerPing",
     ],
 }
 
@@ -457,17 +418,6 @@ STRICT RULES:
                 "unsavedWorkDetected": f"Active session paused on '{active_tab_title[:40]}'.",
             },
         ),
-        "proactiveFix": (ai_result or {}).get(
-            "proactiveFix",
-            {
-                "title": f"Next Step for {active_tab_title[:28]}",
-                "type": "Prepared Output",
-                "targetFile": active_tab_title[:40],
-                "brokenSnippet": "",
-                "fixedSnippet": f"Resume directly on '{active_tab_title}' and complete the open section.",
-                "explanation": "Based on where you left off in your last active tab.",
-            },
-        ),
         "tabs": enriched_tabs,
         "stickyNotes": [
             {
@@ -483,17 +433,9 @@ STRICT RULES:
             [
                 f"Pick up where you left off on '{active_tab_title[:40]}'.",
                 f"Complete unfinished work in {other_active_str}.",
-                "Send follow-up update on pending blockers or deadlines.",
+                "Complete remaining priority action items before deadline.",
             ],
         )[:4],
-        "blockerPing": (ai_result or {}).get(
-            "blockerPing",
-            {
-                "recipientName": "Teammate",
-                "channel": "Chat",
-                "draftMessage": f"Quick update on {active_tab_title[:35]} — picking this back up now.",
-            },
-        ),
         "screenshotDataUrl": screenshot_data_url,
         "privacyReport": privacy_report,
     }

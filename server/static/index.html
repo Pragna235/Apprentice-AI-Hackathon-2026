@@ -60,9 +60,14 @@
           event.data.source === 'previously-on-extension' &&
           event.data.requestId === requestId
         ) {
+          const resp = event.data.response || { ok: true };
+          // Ignore stale responses from invalidated extension contexts so the live bridge can reply
+          if (resp && resp.error && /invalidated/i.test(String(resp.error))) {
+            return;
+          }
           handled = true;
           window.removeEventListener('message', listener);
-          if (callback) callback(event.data.response || { ok: true });
+          if (callback) callback(resp);
         }
       };
 
@@ -72,18 +77,21 @@
         '*'
       );
 
-      // Timeout fallback if extension content_bridge.js hasn't been reloaded yet
+      const hasBridgeAttr =
+        document.documentElement.getAttribute('data-previously-on-extension') === 'active';
+      const timeoutMs = hasBridgeAttr ? 1800 : 750;
+
       setTimeout(() => {
         if (!handled) {
           window.removeEventListener('message', listener);
           if (callback) callback({ ok: false, bridgeMissing: true });
         }
-      }, 650);
+      }, timeoutMs);
     }
 
     // ── REUSABLE COMPACT TAB CARD ─────────────────────────────────────────────
     function CompactTabCard(props) {
-      const { tab, idx, onOpenTab, onCloseTab, expandedId, setExpandedId } = props;
+      const { tab, onOpenTab, onCloseTab, expandedId, setExpandedId } = props;
       const isExpanded = expandedId === tab.id;
 
       return (
@@ -165,7 +173,7 @@
               <button
                 onClick={() => onCloseTab(tab)}
                 className="px-2 py-1 rounded-lg bg-[#FCE8E6] hover:bg-[#FAD2CF] text-[#C5221F] text-xs font-bold flex items-center space-x-0.5 transition-all"
-                title="Close this tab in the original browser window and remove from list"
+                title="Close this tab in your Chrome browser window and remove from list"
               >
                 <span className="material-symbols-outlined text-sm">close</span>
                 <span>Close</span>
@@ -200,6 +208,9 @@
       const [isLoading, setIsLoading] = useState(true);
       const [selectedEpId, setSelectedEpId] = useState('');
       const [expandedTabId, setExpandedTabId] = useState('');
+      const [extensionBridgeReady, setExtensionBridgeReady] = useState(
+        () => document.documentElement.getAttribute('data-previously-on-extension') === 'active'
+      );
 
       // Stack Expand/Collapse State:
       // Active Tabs are ALWAYS displayed completely; Parked & Safe-to-Close are collapsed stacks by default!
@@ -210,16 +221,40 @@
       const [isPlayingRecap, setIsPlayingRecap] = useState(false);
       const [highlightedNotice, setHighlightedNotice] = useState('');
       const [checkedTasks, setCheckedTasks] = useState({});
-      const [blockerDraftText, setBlockerDraftText] = useState('');
-      const [copiedBadge, setCopiedBadge] = useState('');
-
-      // Q&A State
-      const [qaMessages, setQaMessages] = useState([]);
-      const [qaInput, setQaInput] = useState('');
-      const [isAskingQa, setIsAskingQa] = useState(false);
 
       const ttsAudioRef = useRef(null);
       const playbackSessionRef = useRef(0);
+      // Stores WindowProxy handles for any tabs opened/reopened from the Dashboard so win.close() works directly too
+      const openedTabWindowsRef = useRef({});
+
+      // Detect Chrome Extension Content Bridge readiness
+      useEffect(() => {
+        const checkBridge = () => {
+          if (document.documentElement.getAttribute('data-previously-on-extension') === 'active') {
+            setExtensionBridgeReady(true);
+          }
+          sendExtensionCommand('PING_BRIDGE', {}, (res) => {
+            if (res && res.ok) {
+              setExtensionBridgeReady(true);
+            }
+          });
+        };
+
+        checkBridge();
+
+        const onWindowMessage = (event) => {
+          if (
+            event.source === window &&
+            event.data &&
+            event.data.source === 'previously-on-extension' &&
+            event.data.action === 'BRIDGE_READY'
+          ) {
+            setExtensionBridgeReady(true);
+          }
+        };
+        window.addEventListener('message', onWindowMessage);
+        return () => window.removeEventListener('message', onWindowMessage);
+      }, []);
 
       // Stop any active audio immediately (prevents overlapping voices!)
       const stopAudioPlayback = useCallback(() => {
@@ -271,9 +306,6 @@
         stopAudioPlayback();
         setIsParkedExpanded(false);
         setIsNoiseExpanded(false);
-        if (activeEpisode && activeEpisode.blockerPing) {
-          setBlockerDraftText(activeEpisode.blockerPing.draftMessage || '');
-        }
       }, [activeEpisode, stopAudioPlayback]);
 
       // WebSocket listener for live window freezes & pre-warmed TTS audio cache
@@ -312,7 +344,6 @@
       }, [stopAudioPlayback]);
 
       // ── INSTANT, SINGLE-VOICE PERSONAL ASSISTANT BRIEFING ──────────────────
-      // Helper to build a real employee-focused Monday-morning briefing (and strip any legacy implementation phrasing)
       const getEmployeeBriefing = (ep) => {
         if (!ep) return '';
         const raw =
@@ -331,7 +362,7 @@
         const tabs = ep.tabs || [];
         const core = tabs.filter((t) => t.bucket === 'core');
         const lastWorkedTab =
-          tabs.find((t) => t.isActiveTab) || core[0] || tabs[0] || { title: 'your active workspace tab' };
+          tabs.find((t) => t.isActiveTab || t.active) || core[0] || tabs[0] || { title: 'your active workspace tab' };
         const midWorkTabs = core
           .filter((t) => t.id !== lastWorkedTab.id)
           .slice(0, 2)
@@ -410,7 +441,7 @@
         }
 
         // Path 2: If studio TTS is not cached yet, speak IMMEDIATELY (<0.05s) using natural browser voice
-        // so there is ZERO 20-second delay, and silently cache studio TTS in the background for next time!
+        // so there is ZERO delay, and silently cache studio TTS in the background for next time!
         if ('speechSynthesis' in window) {
           window.speechSynthesis.cancel();
           const utter = new SpeechSynthesisUtterance(scriptText);
@@ -463,17 +494,45 @@
           .catch(() => {});
       };
 
+      // Helper to close any window reference opened directly by the Dashboard
+      const closeTrackedWindowHandle = (tab) => {
+        let closedViaWindowRef = false;
+        const keys = [tab.id, tab.url].filter(Boolean);
+        keys.forEach((k) => {
+          const w = openedTabWindowsRef.current[k];
+          if (w && !w.closed) {
+            try {
+              w.close();
+              closedViaWindowRef = true;
+            } catch (e) {}
+          }
+          delete openedTabWindowsRef.current[k];
+        });
+        return closedViaWindowRef;
+      };
+
       // ── REAL BROWSER TAB ACTIONS (OPEN, CLOSE SINGLE, CLOSE BATCH, REOPEN SET) ──
       const handleOpenSingleTab = (tab) => {
         sendExtensionCommand(
           'OPEN_OR_FOCUS_TAB',
-          { chromeTabId: tab.chromeTabId, windowId: tab.chromeWindowId, url: tab.url, title: tab.title },
+          {
+            chromeTabId: tab.chromeTabId,
+            windowId: tab.chromeWindowId,
+            url: tab.url,
+            title: tab.title,
+            domain: tab.domain
+          },
           (res) => {
             if (!res || !res.ok) {
               if (tab.url && tab.url.indexOf('http') === 0) {
-                window.open(tab.url, '_blank');
+                const win = window.open(tab.url, '_blank');
+                if (win) {
+                  if (tab.id) openedTabWindowsRef.current[tab.id] = win;
+                  openedTabWindowsRef.current[tab.url] = win;
+                }
               }
             } else {
+              setExtensionBridgeReady(true);
               setHighlightedNotice(`↗ Focused "${tab.title}" in Chrome`);
             }
           }
@@ -493,32 +552,44 @@
           )
         );
 
-        // 2. Close the actual tab in the user's Chrome window via Extension Bridge (and server fallback queue)
-        sendExtensionCommand(
-          'CLOSE_TAB',
-          { chromeTabId: tab.chromeTabId, url: tab.url, title: tab.title },
-          (res) => {
-            const closedDirectly = Boolean(res && res.closedInBrowser);
-            if (closedDirectly) {
-              setHighlightedNotice(`🗑️ Closed "${tab.title}" in your Chrome browser window`);
-            } else {
-              setHighlightedNotice(
-                `🗑️ Closing "${tab.title}" in Chrome... (If the original browser tab stays open, download the updated Extension .zip in the top bar & reload it in chrome://extensions)`
-              );
-            }
+        // 2. If this tab was opened from the Dashboard via window.open, close its handle immediately
+        const closedViaHandle = closeTrackedWindowHandle(tab);
 
-            fetch('/api/episodes/close-tabs', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                episodeId: epId,
-                tabIds: [tab.id],
-                browserTabs: [{ chromeTabId: tab.chromeTabId, url: tab.url, title: tab.title }],
-                queueForExtension: !closedDirectly
-              })
-            }).catch(() => {});
+        // 3. Close the actual tab in the user's Chrome window via Extension Bridge (and server fallback queue)
+        const tabPayload = {
+          chromeTabId: tab.chromeTabId,
+          windowId: tab.chromeWindowId || activeEpisode.windowId,
+          url: tab.url,
+          title: tab.title,
+          domain: tab.domain
+        };
+
+        sendExtensionCommand('CLOSE_TAB', tabPayload, (res) => {
+          if (res && res.ok) {
+            setExtensionBridgeReady(true);
           }
-        );
+          const closedDirectly = Boolean((res && res.closedInBrowser) || closedViaHandle);
+          if (closedDirectly) {
+            setHighlightedNotice(`🗑️ Closed "${tab.title}" in your Chrome browser window`);
+          } else if (res && res.ok && !res.closedInBrowser) {
+            setHighlightedNotice(`🗑️ Removed "${tab.title}" (tab was already closed in Chrome)`);
+          } else {
+            setHighlightedNotice(
+              `🗑️ Queued "${tab.title}" to close — click the ❄️ Previously On… Extension icon in your toolbar (or reload the extension in chrome://extensions) so live browser tabs close immediately.`
+            );
+          }
+
+          fetch('/api/episodes/close-tabs', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              episodeId: epId,
+              tabIds: [tab.id],
+              browserTabs: [tabPayload],
+              queueForExtension: !closedDirectly
+            })
+          }).catch(() => {});
+        });
       };
 
       const handleCloseTabBatch = (tabList, label) => {
@@ -526,9 +597,16 @@
         const tabIds = tabList.map((t) => t.id);
         const browserTabsPayload = tabList.map((t) => ({
           chromeTabId: t.chromeTabId,
+          windowId: t.chromeWindowId || activeEpisode.windowId,
           url: t.url,
-          title: t.title
+          title: t.title,
+          domain: t.domain
         }));
+
+        let closedViaHandles = 0;
+        tabList.forEach((t) => {
+          if (closeTrackedWindowHandle(t)) closedViaHandles++;
+        });
 
         const epId = activeEpisode.id;
         setEpisodes((prev) =>
@@ -541,122 +619,85 @@
           )
         );
 
-        sendExtensionCommand(
-          'CLOSE_TABS',
-          { tabs: browserTabsPayload },
-          (res) => {
-            const closedDirectly = Boolean(res && res.ok);
-            setHighlightedNotice(`🗑️ Closed ${tabList.length} ${label} tabs in your browser window!`);
-
-            fetch('/api/episodes/close-tabs', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                episodeId: epId,
-                tabIds: tabIds,
-                browserTabs: browserTabsPayload,
-                queueForExtension: !closedDirectly
-              })
-            }).catch(() => {});
+        sendExtensionCommand('CLOSE_TABS', { tabs: browserTabsPayload }, (res) => {
+          if (res && res.ok) {
+            setExtensionBridgeReady(true);
           }
-        );
+          const closedDirectly = Boolean((res && res.closedInBrowser) || closedViaHandles > 0);
+          setHighlightedNotice(`🗑️ Closed ${tabList.length} ${label} tabs in your browser window!`);
+
+          fetch('/api/episodes/close-tabs', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              episodeId: epId,
+              tabIds: tabIds,
+              browserTabs: browserTabsPayload,
+              queueForExtension: !closedDirectly
+            })
+          }).catch(() => {});
+        });
       };
 
       const handleReopenTabGroup = (tabList, label) => {
-        if (!tabList || tabList.length === 0) return;
+        if (!tabList || !tabList.length) return;
         const validTabs = tabList.filter((t) => t.url && t.url.indexOf('http') === 0);
         if (validTabs.length === 0) return;
 
-        const bridgeActive =
-          document.documentElement.getAttribute('data-previously-on-extension') === 'active';
-
-        if (bridgeActive) {
-          sendExtensionCommand(
-            'REOPEN_TABS',
-            {
-              tabs: validTabs.map((t) => ({
-                chromeTabId: t.chromeTabId,
-                windowId: t.chromeWindowId,
-                url: t.url,
-                title: t.title
-              }))
-            },
-            (res) => {
-              if (res && res.ok) {
-                setHighlightedNotice(
-                  `🚀 Reopened all ${validTabs.length} ${label} in Chrome!`
-                );
-              }
-            }
-          );
-          return;
-        }
-
-        // If the content script bridge isn't active yet, also queue for background.js polling
-        // AND open tabs synchronously right inside the user click gesture!
-        fetch('/api/pending-tab-actions', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            action: 'REOPEN_TABS',
+        sendExtensionCommand(
+          'REOPEN_TABS',
+          {
             tabs: validTabs.map((t) => ({
               chromeTabId: t.chromeTabId,
               windowId: t.chromeWindowId,
               url: t.url,
-              title: t.title
+              title: t.title,
+              domain: t.domain
             }))
-          })
-        }).catch(() => {});
+          },
+          (res) => {
+            if (res && res.ok) {
+              setExtensionBridgeReady(true);
+              setHighlightedNotice(`🚀 Reopened all ${validTabs.length} ${label} in Chrome!`);
+              return;
+            }
 
-        let openedViaWindow = 0;
-        for (let i = 0; i < validTabs.length; i++) {
-          const win = window.open(validTabs[i].url, '_blank');
-          if (win) openedViaWindow++;
-        }
+            // Fallback if extension bridge isn't active yet: queue for extension AND open via window.open
+            fetch('/api/pending-tab-actions', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                action: 'REOPEN_TABS',
+                tabs: validTabs.map((t) => ({
+                  chromeTabId: t.chromeTabId,
+                  windowId: t.chromeWindowId,
+                  url: t.url,
+                  title: t.title,
+                  domain: t.domain
+                }))
+              })
+            }).catch(() => {});
 
-        if (openedViaWindow >= validTabs.length) {
-          setHighlightedNotice(`🚀 Reopened all ${validTabs.length} ${label} in Chrome!`);
-        } else {
-          setHighlightedNotice(
-            `🚀 Reopening ${validTabs.length} ${label}! (Tip: Download the updated Extension .zip in the top bar & reload it in chrome://extensions so all ${validTabs.length} tabs open via the Extension without Chrome popup blockers)`
-          );
-        }
-      };
-
-      const handleAskQuestion = (e, presetQuestion) => {
-        if (e && e.preventDefault) e.preventDefault();
-        const q = (presetQuestion || qaInput).trim();
-        if (!q || !activeEpisode) return;
-        setQaInput('');
-        setQaMessages((prev) => [...prev, { role: 'user', text: q }]);
-        setIsAskingQa(true);
-
-        fetch('/api/ask', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            question: q,
-            episodeId: activeEpisode.id,
-            persona: 'assistant'
-          })
-        })
-          .then((res) => res.json())
-          .then((data) => {
-            if (data && data.success) {
-              setQaMessages((prev) => [...prev, { role: 'assistant', text: data.answer }]);
-              if (data.updatedBlockerDraft) {
-                setBlockerDraftText(data.updatedBlockerDraft);
+            let openedViaWindow = 0;
+            for (let i = 0; i < validTabs.length; i++) {
+              const t = validTabs[i];
+              const win = window.open(t.url, '_blank');
+              if (win) {
+                openedViaWindow++;
+                if (t.id) openedTabWindowsRef.current[t.id] = win;
+                openedTabWindowsRef.current[t.url] = win;
               }
             }
-            setIsAskingQa(false);
-          })
-          .catch(() => {
-            setQaMessages((prev) => [
-              ...prev,
-              { role: 'assistant', text: 'Check the Priority Checklist at the top right and your Active Tabs on the left.' }
-            ]);
-            setIsAskingQa(false);
-          });
+
+            if (openedViaWindow >= validTabs.length) {
+              setHighlightedNotice(`🚀 Reopened all ${validTabs.length} ${label} in Chrome!`);
+            } else {
+              setHighlightedNotice(
+                `🚀 Reopening ${validTabs.length} ${label}! (Click the ❄️ Extension icon or reload in chrome://extensions so multi-tab actions run without popup blockers)`
+              );
+            }
+          }
+        );
       };
 
       const handleClearAllEpisodes = () => {
@@ -665,15 +706,8 @@
           .then(() => {
             setEpisodes([]);
             setSelectedEpId('');
-            setQaMessages([]);
           })
           .catch(() => {});
-      };
-
-      const copyText = (text, label) => {
-        navigator.clipboard.writeText(text);
-        setCopiedBadge(label);
-        setTimeout(() => setCopiedBadge(''), 2000);
       };
 
       const allTabs = (activeEpisode && activeEpisode.tabs) || [];
@@ -688,7 +722,7 @@
 
       // Derive clean employee-facing "Last Tab Worked On" and "Left in the Middle / Deadlines"
       const lastActiveTabObj =
-        allTabs.find((t) => t.isActiveTab) || activeTabsList[0] || allTabs[0] || null;
+        allTabs.find((t) => t.isActiveTab || t.active) || activeTabsList[0] || allTabs[0] || null;
       const rawRootCause =
         (activeEpisode && activeEpisode.detectiveSummary && activeEpisode.detectiveSummary.rootCause) || '';
       const lastTabWorkedOnText =
@@ -730,6 +764,22 @@
                     </span>
                     <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-[#E8F0FE] text-[#1A73E8]">
                       Personal Workspace Assistant
+                    </span>
+                    <span
+                      className={`text-[10px] font-bold px-2.5 py-0.5 rounded-full border ${
+                        extensionBridgeReady
+                          ? 'bg-[#E6F4EA] border-[#CEEAD6] text-[#137333]'
+                          : 'bg-[#FEF7E0] border-[#FEEFC3] text-[#B06000]'
+                      }`}
+                      title={
+                        extensionBridgeReady
+                          ? 'Chrome Extension Live Tab Controller is connected'
+                          : 'Click the ❄️ Extension icon in your toolbar (or Reload in chrome://extensions) and refresh this page to enable instant tab closing'
+                      }
+                    >
+                      {extensionBridgeReady
+                        ? '🟢 Live Tab Closer Ready'
+                        : '⚡ Click ❄️ Extension Icon to Connect Live Tab Closer'}
                     </span>
                   </div>
                   <p className="text-[11px] text-[#5F6368]">
@@ -1158,85 +1208,6 @@
                         </span>
                       </div>
                     </div>
-
-                    {/* Compact Prepared Action / Snippet + Quick Copy */}
-                    {activeEpisode.proactiveFix && activeEpisode.proactiveFix.fixedSnippet && (
-                      <div className="pt-2 border-t border-[#E8EAED]">
-                        <div className="flex items-center justify-between mb-1">
-                          <span className="text-[11px] font-extrabold uppercase text-[#137333]">
-                            ⚡ Prepared Snippet / Action ({activeEpisode.proactiveFix.title})
-                          </span>
-                          <button
-                            onClick={() => copyText(activeEpisode.proactiveFix.fixedSnippet, 'fix')}
-                            className="px-2.5 py-1 rounded-lg bg-[#1E8E3E] hover:bg-[#137333] text-white text-[10px] font-bold"
-                          >
-                            {copiedBadge === 'fix' ? 'Copied!' : 'Copy'}
-                          </button>
-                        </div>
-                        <div className="bg-[#F8F9FA] border border-[#DADCE0] rounded-xl p-2.5 font-mono text-[11px] text-[#202124] max-h-24 overflow-y-auto whitespace-pre-wrap">
-                          {activeEpisode.proactiveFix.fixedSnippet}
-                        </div>
-                      </div>
-                    )}
-
-                    {/* Compact 1-Line Follow-Up Draft */}
-                    <div className="pt-2 border-t border-[#E8EAED]">
-                      <div className="flex items-center justify-between mb-1">
-                        <span className="text-[11px] font-extrabold uppercase text-[#5F6368]">
-                          💬 Ready Follow-Up Message
-                        </span>
-                        <button
-                          onClick={() => copyText(blockerDraftText, 'ping')}
-                          className="px-2.5 py-1 rounded-lg bg-[#1A73E8] hover:bg-[#1557B0] text-white text-[10px] font-bold"
-                        >
-                          {copiedBadge === 'ping' ? 'Copied!' : 'Copy Draft'}
-                        </button>
-                      </div>
-                      <input
-                        type="text"
-                        value={blockerDraftText}
-                        onChange={(e) => setBlockerDraftText(e.target.value)}
-                        className="w-full bg-[#F8F9FA] border border-[#DADCE0] rounded-xl px-3 py-1.5 text-xs text-[#202124] focus:outline-none focus:border-[#1A73E8]"
-                      />
-                    </div>
-                  </div>
-
-                  {/* CARD 3: COMPACT Q&A BAR */}
-                  <div className="bg-white border border-[#DADCE0] rounded-2xl p-4 shadow-sm space-y-2.5">
-                    <span className="text-[11px] font-extrabold uppercase text-[#5F6368] block">
-                      Ask Your Assistant
-                    </span>
-                    {qaMessages.length > 0 && (
-                      <div className="space-y-1.5 max-h-32 overflow-y-auto pr-1">
-                        {qaMessages.map((m, i) => (
-                          <div
-                            key={i}
-                            className={`p-2 rounded-xl text-xs ${
-                              m.role === 'user'
-                                ? 'bg-[#E8F0FE] text-[#174EA6] ml-6 font-medium'
-                                : 'bg-[#F8F9FA] border border-[#E8EAED] text-[#202124] mr-4'
-                            }`}
-                          >
-                            {m.text}
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                    <form onSubmit={handleAskQuestion} className="flex items-center space-x-2">
-                      <input
-                        type="text"
-                        value={qaInput}
-                        onChange={(e) => setQaInput(e.target.value)}
-                        placeholder={isAskingQa ? 'Thinking...' : 'Ask a quick question about your tabs...'}
-                        className="flex-1 bg-[#F8F9FA] border border-[#DADCE0] rounded-xl px-3 py-1.5 text-xs text-[#202124] focus:outline-none focus:border-[#1A73E8]"
-                      />
-                      <button
-                        type="submit"
-                        className="px-3 py-1.5 rounded-xl bg-[#1A73E8] hover:bg-[#1557B0] text-white text-xs font-bold"
-                      >
-                        Ask
-                      </button>
-                    </form>
                   </div>
                 </div>
               </div>
