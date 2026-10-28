@@ -202,6 +202,215 @@
       );
     }
 
+    // ── FREEZE TIME HELPERS ───────────────────────────────────────────────────
+    function freezeDate(ep) {
+      if (!ep || !ep.capturedAtIso) return null;
+      const d = new Date(ep.capturedAtIso);
+      return isNaN(d.getTime()) ? null : d;
+    }
+
+    function dayKey(d) {
+      return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+    }
+
+    function formatClock(d) {
+      return d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+    }
+
+    function formatFreezeLabel(ep) {
+      const d = freezeDate(ep);
+      if (!d) return (ep && ep.capturedAt) || '';
+      return d.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' }) + ' · ' + formatClock(d);
+    }
+
+    function formatRelative(ep) {
+      const d = freezeDate(ep);
+      if (!d) return '';
+      const mins = Math.round((Date.now() - d.getTime()) / 60000);
+      if (mins < 1) return 'just now';
+      if (mins < 60) return mins + ' min ago';
+      const hrs = Math.round(mins / 60);
+      if (hrs < 24) return hrs + (hrs === 1 ? ' hour ago' : ' hours ago');
+      const days = Math.round(hrs / 24);
+      if (days === 1) return 'yesterday';
+      if (days < 7) return days + ' days ago';
+      return d.toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' });
+    }
+
+    // ── FREEZE CALENDAR: pick a date, then a freeze from that day ─────────────
+    function FreezeCalendar(props) {
+      const { episodes, selectedId, onSelect, onDelete } = props;
+      const [open, setOpen] = useState(false);
+      const selectedEp = episodes.find((e) => e.id === selectedId) || episodes[0];
+      const initialDay = freezeDate(selectedEp) || new Date();
+      const [viewMonth, setViewMonth] = useState(new Date(initialDay.getFullYear(), initialDay.getMonth(), 1));
+      const [pickedDay, setPickedDay] = useState(dayKey(initialDay));
+      const wrapRef = useRef(null);
+
+      // Group freezes by local calendar day
+      const byDay = useMemo(() => {
+        const map = {};
+        episodes.forEach((ep) => {
+          const d = freezeDate(ep);
+          const k = d ? dayKey(d) : 'unknown';
+          if (!map[k]) map[k] = [];
+          map[k].push(ep);
+        });
+        Object.keys(map).forEach((k) => {
+          map[k].sort((a, b) => String(b.capturedAtIso || '').localeCompare(String(a.capturedAtIso || '')));
+        });
+        return map;
+      }, [episodes]);
+
+      useEffect(() => {
+        if (!open) return;
+        const d = freezeDate(selectedEp);
+        if (d) {
+          setPickedDay(dayKey(d));
+          setViewMonth(new Date(d.getFullYear(), d.getMonth(), 1));
+        }
+        const onDocClick = (e) => {
+          if (wrapRef.current && !wrapRef.current.contains(e.target)) setOpen(false);
+        };
+        document.addEventListener('mousedown', onDocClick);
+        return () => document.removeEventListener('mousedown', onDocClick);
+      }, [open]);
+
+      const year = viewMonth.getFullYear();
+      const month = viewMonth.getMonth();
+      const firstWeekday = new Date(year, month, 1).getDay();
+      const daysInMonth = new Date(year, month + 1, 0).getDate();
+      const todayKey = dayKey(new Date());
+      const cells = [];
+      for (let i = 0; i < firstWeekday; i++) cells.push(null);
+      for (let d = 1; d <= daysInMonth; d++) cells.push(new Date(year, month, d));
+
+      const dayFreezes = byDay[pickedDay] || [];
+      const pickedDate = pickedDay !== 'unknown' ? new Date(pickedDay + 'T00:00:00') : null;
+
+      return (
+        <div className="relative" ref={wrapRef}>
+          <button
+            onClick={() => setOpen(!open)}
+            className="flex items-center space-x-2 bg-white hover:bg-[#F1F3F4] border border-[#DADCE0] rounded-xl px-3 py-1.5 text-xs font-bold text-[#202124]"
+            title="Browse all your freezes by date"
+          >
+            <span className="material-symbols-outlined text-sm text-[#1A73E8]">calendar_month</span>
+            <span className="truncate max-w-[260px]">
+              {selectedEp ? formatFreezeLabel(selectedEp) + ' — ' + (selectedEp.episodeTitle || 'Freeze') : 'Your Freezes'}
+            </span>
+            <span className="px-1.5 py-0.5 rounded-full bg-[#E8F0FE] text-[#1A73E8] text-[10px]">{episodes.length}</span>
+            <span className="material-symbols-outlined text-sm text-[#5F6368]">{open ? 'expand_less' : 'expand_more'}</span>
+          </button>
+
+          {open && (
+            <div className="absolute right-0 mt-2 w-[560px] bg-white border border-[#DADCE0] rounded-2xl shadow-xl z-50 p-4 flex gap-4">
+              {/* Month grid */}
+              <div className="w-[250px] shrink-0">
+                <div className="flex items-center justify-between mb-2">
+                  <button
+                    onClick={() => setViewMonth(new Date(year, month - 1, 1))}
+                    className="w-7 h-7 rounded-full hover:bg-[#F1F3F4] flex items-center justify-center"
+                  >
+                    <span className="material-symbols-outlined text-base text-[#5F6368]">chevron_left</span>
+                  </button>
+                  <span className="text-xs font-extrabold text-[#202124]">
+                    {viewMonth.toLocaleDateString([], { month: 'long', year: 'numeric' })}
+                  </span>
+                  <button
+                    onClick={() => setViewMonth(new Date(year, month + 1, 1))}
+                    className="w-7 h-7 rounded-full hover:bg-[#F1F3F4] flex items-center justify-center"
+                  >
+                    <span className="material-symbols-outlined text-base text-[#5F6368]">chevron_right</span>
+                  </button>
+                </div>
+                <div className="grid grid-cols-7 gap-1 text-center">
+                  {['S', 'M', 'T', 'W', 'T', 'F', 'S'].map((w, i) => (
+                    <span key={'w' + i} className="text-[10px] font-bold text-[#5F6368] py-1">{w}</span>
+                  ))}
+                  {cells.map((d, i) => {
+                    if (!d) return <span key={'e' + i}></span>;
+                    const k = dayKey(d);
+                    const count = (byDay[k] || []).length;
+                    const isPicked = k === pickedDay;
+                    return (
+                      <button
+                        key={k}
+                        disabled={count === 0}
+                        onClick={() => setPickedDay(k)}
+                        className={`relative h-8 rounded-lg text-[11px] font-bold transition-all ${
+                          isPicked
+                            ? 'bg-[#1A73E8] text-white'
+                            : count > 0
+                            ? 'bg-[#E8F0FE] text-[#174EA6] hover:bg-[#D2E3FC]'
+                            : 'text-[#BDC1C6] cursor-default'
+                        } ${k === todayKey && !isPicked ? 'ring-1 ring-[#1A73E8]' : ''}`}
+                        title={count > 0 ? count + (count === 1 ? ' freeze' : ' freezes') : 'No freezes'}
+                      >
+                        {d.getDate()}
+                        {count > 0 && !isPicked && (
+                          <span className="absolute bottom-0.5 left-1/2 -translate-x-1/2 w-1 h-1 rounded-full bg-[#1A73E8]"></span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+                <p className="text-[10px] text-[#5F6368] mt-2">Highlighted days have freezes.</p>
+              </div>
+
+              {/* Freezes on the picked day */}
+              <div className="flex-1 min-w-0 border-l border-[#E8EAED] pl-4">
+                <span className="text-[11px] font-extrabold uppercase text-[#5F6368] block mb-2">
+                  {pickedDate
+                    ? pickedDate.toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' })
+                    : 'Older freezes'}
+                </span>
+                {dayFreezes.length === 0 ? (
+                  <p className="text-xs text-[#5F6368] italic">No freezes on this day.</p>
+                ) : (
+                  <div className="space-y-1.5 max-h-64 overflow-y-auto pr-1">
+                    {dayFreezes.map((ep) => {
+                      const d = freezeDate(ep);
+                      const isSel = ep.id === selectedId;
+                      return (
+                        <div
+                          key={ep.id}
+                          className={`group flex items-center justify-between gap-2 p-2 rounded-xl border cursor-pointer ${
+                            isSel ? 'border-[#1A73E8] bg-[#E8F0FE]' : 'border-[#E8EAED] hover:border-[#8AB4F8] bg-white'
+                          }`}
+                          onClick={() => {
+                            onSelect(ep.id);
+                            setOpen(false);
+                          }}
+                        >
+                          <div className="min-w-0">
+                            <div className="text-xs font-bold text-[#202124] truncate">{ep.episodeTitle || 'Freeze'}</div>
+                            <div className="text-[10px] text-[#5F6368]">
+                              {d ? formatClock(d) : ep.capturedAt} · {ep.tabCount || (ep.tabs || []).length} tabs
+                            </div>
+                          </div>
+                          <button
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onDelete(ep.id);
+                            }}
+                            className="opacity-0 group-hover:opacity-100 w-6 h-6 rounded-full hover:bg-[#FCE8E6] flex items-center justify-center shrink-0"
+                            title="Delete this freeze"
+                          >
+                            <span className="material-symbols-outlined text-sm text-[#C5221F]">delete</span>
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+      );
+    }
+
     // ── MAIN DASHBOARD PAGE ───────────────────────────────────────────────────
     function HomePage() {
       const [episodes, setEpisodes] = useState([]);
@@ -282,39 +491,83 @@
         }
       }, []);
 
+      // Loads the list of ALL your freezes (lightweight summaries). Full freezes load on demand.
       const fetchEpisodes = useCallback(() => {
         setIsLoading(true);
         fetch('/api/episodes')
           .then((res) => res.json())
           .then((data) => {
             if (data && data.success && Array.isArray(data.episodes)) {
-              setEpisodes(data.episodes);
-              if (data.episodes.length > 0 && !selectedEpId) {
-                setSelectedEpId(data.episodes[0].id);
-              }
+              const summaries = data.episodes;
+              setEpisodes((prev) =>
+                summaries.map((sm) => {
+                  const loaded = prev.find((p) => p.id === sm.id && p.tabs);
+                  return loaded ? Object.assign({}, loaded, sm, { tabs: loaded.tabs }) : sm;
+                })
+              );
+              setSelectedEpId((current) => {
+                if (current && summaries.some((e) => e.id === current)) return current;
+                let remembered = '';
+                try {
+                  remembered = localStorage.getItem('previouslyOn.selectedFreeze') || '';
+                } catch (e) {}
+                if (remembered && summaries.some((e) => e.id === remembered)) return remembered;
+                return summaries.length ? summaries[0].id : '';
+              });
             }
             setIsLoading(false);
           })
           .catch(() => {
             setIsLoading(false);
           });
-      }, [selectedEpId]);
+      }, []);
 
       useEffect(() => {
         fetchEpisodes();
       }, [fetchEpisodes]);
 
-      const activeEpisode = useMemo(() => {
+      const selectedSummary = useMemo(() => {
         if (!episodes.length) return null;
         return episodes.find((e) => e.id === selectedEpId) || episodes[0];
       }, [episodes, selectedEpId]);
+
+      // Only a fully-loaded freeze (with tabs) drives the dashboard
+      const activeEpisode = selectedSummary && selectedSummary.tabs ? selectedSummary : null;
+      const isLoadingFreeze = Boolean(selectedSummary && !selectedSummary.tabs);
+
+      // Remember the selected freeze and fetch its full details when needed
+      useEffect(() => {
+        if (!selectedEpId) return;
+        try {
+          localStorage.setItem('previouslyOn.selectedFreeze', selectedEpId);
+        } catch (e) {}
+        const current = episodes.find((e) => e.id === selectedEpId);
+        if (!current || current.tabs) return;
+        fetch('/api/episodes/' + encodeURIComponent(selectedEpId))
+          .then((res) => res.json())
+          .then((data) => {
+            if (data && data.success && data.episode) {
+              setEpisodes((prev) => prev.map((ep) => (ep.id === data.episode.id ? data.episode : ep)));
+            }
+          })
+          .catch(() => {});
+      }, [selectedEpId, episodes]);
+
+      const handleDeleteFreeze = (episodeId) => {
+        stopAudioPlayback();
+        setEpisodes((prev) => prev.filter((e) => e.id !== episodeId));
+        if (episodeId === selectedEpId) setSelectedEpId('');
+        fetch('/api/episodes/' + encodeURIComponent(episodeId), { method: 'DELETE' })
+          .then(() => fetchEpisodes())
+          .catch(() => {});
+      };
 
       useEffect(() => {
         // Stop any playing audio when switching episodes — NEVER auto-play!
         stopAudioPlayback();
         setIsParkedExpanded(false);
         setIsNoiseExpanded(false);
-      }, [activeEpisode, stopAudioPlayback]);
+      }, [selectedEpId, stopAudioPlayback]);
 
       // WebSocket listener for live window freezes & pre-warmed TTS audio cache
       useEffect(() => {
@@ -752,20 +1005,12 @@
 
               <div className="flex flex-wrap items-center gap-2">
                 {episodes.length > 0 && (
-                  <div className="flex items-center bg-[#F8F9FA] border border-[#DADCE0] rounded-xl px-3 py-1.5 space-x-2">
-                    <span className="material-symbols-outlined text-[#1A73E8] text-sm">tab</span>
-                    <select
-                      value={activeEpisode ? activeEpisode.id : ''}
-                      onChange={(e) => setSelectedEpId(e.target.value)}
-                      className="bg-transparent text-xs font-bold text-[#202124] focus:outline-none cursor-pointer"
-                    >
-                      {episodes.map((ep) => (
-                        <option key={ep.id} value={ep.id}>
-                          {ep.episodeNumber} — {ep.episodeTitle} ({(ep.tabs || []).length} Tabs)
-                        </option>
-                      ))}
-                    </select>
-                  </div>
+                  <FreezeCalendar
+                    episodes={episodes}
+                    selectedId={selectedSummary ? selectedSummary.id : ''}
+                    onSelect={setSelectedEpId}
+                    onDelete={handleDeleteFreeze}
+                  />
                 )}
 
                 {userEmail && (
@@ -817,7 +1062,7 @@
                   <div className="text-xs text-[#3C4043]">
                     <strong className="text-[#B06000]">Extension not connected to this page.</strong>{' '}
                     Close and Reopen can't control your real Chrome tabs until it is. Download the latest
-                    extension (v1.3.0), reload it in <code>chrome://extensions</code>, then refresh this page.
+                    extension (v1.4.0), reload it in <code>chrome://extensions</code>, then refresh this page.
                   </div>
                 </div>
                 <div className="flex items-center space-x-2">
@@ -826,7 +1071,7 @@
                     download="previously-on-extension.zip"
                     className="px-3 py-1.5 rounded-xl bg-[#1A73E8] hover:bg-[#1557B0] text-white text-xs font-bold"
                   >
-                    Download v1.3.0
+                    Download v1.4.0
                   </a>
                   <button
                     onClick={() => window.location.reload()}
@@ -852,8 +1097,22 @@
             </div>
           )}
 
-          {/* EMPTY STATE */}
-          {!isLoading && !activeEpisode && (
+          {/* LOADING A SAVED FREEZE */}
+          {(isLoadingFreeze || (isLoading && episodes.length === 0)) && (
+            <main className="flex-1 flex items-center justify-center p-10">
+              <div className="flex items-center space-x-2 text-xs font-bold text-[#5F6368]">
+                <span className="material-symbols-outlined text-[#1A73E8] animate-spin">progress_activity</span>
+                <span>
+                  {selectedSummary
+                    ? 'Loading your freeze from ' + formatFreezeLabel(selectedSummary) + '…'
+                    : 'Loading your freezes…'}
+                </span>
+              </div>
+            </main>
+          )}
+
+          {/* EMPTY STATE (no freezes yet) */}
+          {!isLoading && episodes.length === 0 && (
             <main className="flex-1 max-w-3xl w-full mx-auto p-8 flex flex-col items-center justify-center">
               <div className="bg-white border border-[#DADCE0] rounded-3xl p-8 shadow-sm w-full text-center space-y-5">
                 <div className="w-14 h-14 rounded-2xl bg-[#E8F0FE] border border-[#D2E3FC] flex items-center justify-center mx-auto text-[#1A73E8]">
@@ -894,7 +1153,8 @@
                     {activeEpisode.episodeTitle}
                   </h1>
                   <span className="text-xs text-[#5F6368]">
-                    • Window #{activeEpisode.windowId} ({allTabs.length} Tabs • {activeEpisode.capturedAt})
+                    • Frozen {formatFreezeLabel(activeEpisode)}
+                    {formatRelative(activeEpisode) ? ' (' + formatRelative(activeEpisode) + ')' : ''} • {allTabs.length} Tabs
                   </span>
                 </div>
 

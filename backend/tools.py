@@ -4,7 +4,8 @@ import contextvars
 import json
 import os
 import re
-from datetime import datetime
+import uuid
+from datetime import datetime, timedelta, timezone
 from typing import Any
 from urllib.parse import urlparse
 
@@ -14,7 +15,6 @@ from google.genai import types
 from backend.privacy_guard import sanitize_workspace_snapshot
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-CHECKPOINTS_FILE = os.path.join(BASE_DIR, "checkpoints.json")
 
 # Per-user scoping: the Cloud Run proxy sets this from the IAP-authenticated email on every request,
 # so each employee only ever reads and writes their own captured windows.
@@ -53,76 +53,164 @@ def _get_genai_client() -> genai.Client:
     return genai.Client(vertexai=True, project=project, location=location)
 
 
-def _load_saved_checkpoints() -> list[dict[str, Any]]:
-    """Loads the current user's checkpoints (Cloud Storage on Cloud Run, local file otherwise)."""
+# ── PER-USER FREEZE STORAGE ──────────────────────────────────────────────────
+# Layout (Cloud Storage bucket on Cloud Run, local folder otherwise):
+#   users/<email>/index.json             -> lightweight summaries of every freeze (powers the calendar)
+#   users/<email>/episodes/<id>.json     -> the full freeze (tabs, briefing, audio, screenshot)
+
+
+def _local_path(key: str) -> str:
+    return os.path.join(BASE_DIR, "userdata", key)
+
+
+def _read_json(key: str) -> Any:
     try:
         if CHECKPOINTS_BUCKET:
-            blob = _get_gcs_bucket().blob(f"users/{_user_key()}/checkpoints.json")
+            blob = _get_gcs_bucket().blob(key)
             if not blob.exists():
-                return []
-            data = json.loads(blob.download_as_text())
-        else:
-            path = os.path.join(BASE_DIR, f"checkpoints_{_user_key()}.json")
-            if not os.path.exists(path):
-                return []
-            with open(path, "r") as f:
-                data = json.load(f)
-        if isinstance(data, list):
-            return data
+                return None
+            return json.loads(blob.download_as_text())
+        path = _local_path(key)
+        if not os.path.exists(path):
+            return None
+        with open(path, "r") as f:
+            return json.load(f)
     except Exception as e:
-        print(f"Warning loading checkpoints for {_user_key()}: {e}")
-    return []
+        print(f"Warning reading {key}: {e}")
+        return None
 
 
-def _save_checkpoints(episodes: list[dict[str, Any]]) -> None:
-    """Saves the current user's checkpoints."""
+def _write_json(key: str, data: Any) -> None:
     try:
-        payload = json.dumps(episodes)
+        payload = json.dumps(data)
         if CHECKPOINTS_BUCKET:
-            blob = _get_gcs_bucket().blob(f"users/{_user_key()}/checkpoints.json")
-            blob.upload_from_string(payload, content_type="application/json")
-        else:
-            path = os.path.join(BASE_DIR, f"checkpoints_{_user_key()}.json")
-            with open(path, "w") as f:
-                f.write(payload)
+            _get_gcs_bucket().blob(key).upload_from_string(payload, content_type="application/json")
+            return
+        path = _local_path(key)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            f.write(payload)
     except Exception as e:
-        print(f"Warning saving checkpoints for {_user_key()}: {e}")
+        print(f"Warning writing {key}: {e}")
+
+
+def _delete_key(key: str) -> None:
+    try:
+        if CHECKPOINTS_BUCKET:
+            blob = _get_gcs_bucket().blob(key)
+            if blob.exists():
+                blob.delete()
+            return
+        path = _local_path(key)
+        if os.path.exists(path):
+            os.remove(path)
+    except Exception as e:
+        print(f"Warning deleting {key}: {e}")
+
+
+def _index_key() -> str:
+    return f"users/{_user_key()}/index.json"
+
+
+def _episode_key(episode_id: str) -> str:
+    safe_id = re.sub(r"[^A-Za-z0-9._-]", "_", episode_id or "")
+    return f"users/{_user_key()}/episodes/{safe_id}.json"
+
+
+def _summarize(ep: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "id": ep.get("id"),
+        "episodeNumber": ep.get("episodeNumber"),
+        "episodeTitle": ep.get("episodeTitle"),
+        "capturedAt": ep.get("capturedAt"),
+        "capturedAtIso": ep.get("capturedAtIso"),
+        "windowId": ep.get("windowId"),
+        "tabCount": len(ep.get("tabs") or []),
+    }
+
+
+def _migrate_legacy_checkpoints() -> list[dict[str, Any]]:
+    """Imports freezes saved by the previous single-file format (users/<email>/checkpoints.json)."""
+    legacy_key = f"users/{_user_key()}/checkpoints.json"
+    legacy = _read_json(legacy_key)
+    if not isinstance(legacy, list) or not legacy:
+        return []
+    fallback_iso = datetime.now(timezone.utc).isoformat()
+    summaries = []
+    for ep in legacy:
+        if not ep.get("id"):
+            continue
+        ep.setdefault("capturedAtIso", fallback_iso)
+        _write_json(_episode_key(ep["id"]), ep)
+        summaries.append(_summarize(ep))
+    _write_json(_index_key(), summaries)
+    _delete_key(legacy_key)
+    return summaries
+
+
+def list_episode_summaries() -> list[dict[str, Any]]:
+    """Returns lightweight summaries of every freeze for the current user, newest first."""
+    index = _read_json(_index_key())
+    if not isinstance(index, list):
+        index = _migrate_legacy_checkpoints()
+    return sorted(index, key=lambda e: e.get("capturedAtIso") or "", reverse=True)
+
+
+def get_episode(episode_id: str) -> dict[str, Any] | None:
+    """Returns one full freeze (tabs, briefing, audio) for the current user."""
+    if not episode_id:
+        return None
+    ep = _read_json(_episode_key(episode_id))
+    return ep if isinstance(ep, dict) else None
+
+
+def _put_episode(ep: dict[str, Any]) -> None:
+    _write_json(_episode_key(ep["id"]), ep)
+    index = [s for s in list_episode_summaries() if s.get("id") != ep["id"]]
+    index.append(_summarize(ep))
+    _write_json(_index_key(), index)
+
+
+def delete_episode(episode_id: str) -> dict[str, Any]:
+    """Deletes a single freeze for the current user."""
+    _delete_key(_episode_key(episode_id))
+    index = [s for s in list_episode_summaries() if s.get("id") != episode_id]
+    _write_json(_index_key(), index)
+    return {"success": True}
 
 
 def get_all_episodes() -> list[dict[str, Any]]:
-    """Returns all real workspace episodes captured from the user's Chrome Extension."""
-    return _load_saved_checkpoints()
+    """Returns summaries (id, title, capture time, tab count) of all window freezes captured by the user."""
+    return list_episode_summaries()
 
 
 def clear_all_episodes() -> dict[str, Any]:
-    """Clears all saved workspace episodes."""
-    _save_checkpoints([])
+    """Clears all saved workspace episodes for the current user."""
+    for s in list_episode_summaries():
+        _delete_key(_episode_key(s.get("id", "")))
+    _write_json(_index_key(), [])
     return {"success": True, "episodes": []}
 
 
 def remove_tabs_from_episode(episode_id: str, tab_ids: list[str]) -> dict[str, Any]:
     """Removes closed tabs from a saved episode checkpoint."""
-    episodes = _load_saved_checkpoints()
+    ep = get_episode(episode_id)
+    if not ep:
+        return {"success": False, "error": "Episode not found"}
     remove_set = set(tab_ids or [])
-    updated_ep = None
-    for ep in episodes:
-        if ep.get("id") == episode_id:
-            ep["tabs"] = [t for t in ep.get("tabs", []) if t.get("id") not in remove_set]
-            updated_ep = ep
-            break
-    _save_checkpoints(episodes)
-    return {"success": True, "episode": updated_ep}
+    ep["tabs"] = [t for t in ep.get("tabs", []) if t.get("id") not in remove_set]
+    _put_episode(ep)
+    return {"success": True, "episode": _summarize(ep)}
 
 
 def save_episode_audio_cache(episode_id: str, audio_base64: str, mime_type: str = "audio/wav") -> None:
     """Caches synthesized TTS audio on the episode so subsequent plays are instantaneous."""
-    episodes = _load_saved_checkpoints()
-    for ep in episodes:
-        if ep.get("id") == episode_id:
-            ep["audioBase64"] = audio_base64
-            ep["audioMimeType"] = mime_type
-            break
-    _save_checkpoints(episodes)
+    ep = get_episode(episode_id)
+    if not ep:
+        return
+    ep["audioBase64"] = audio_base64
+    ep["audioMimeType"] = mime_type
+    _write_json(_episode_key(episode_id), ep)
 
 
 def select_active_episode(episode_id: str) -> dict[str, Any]:
@@ -131,7 +219,7 @@ def select_active_episode(episode_id: str) -> dict[str, Any]:
     Args:
         episode_id: The ID or title of the frozen window checkpoint.
     """
-    episodes = get_all_episodes()
+    episodes = list_episode_summaries()
     query = (episode_id or "").lower().strip()
     matched = None
     for ep in episodes:
@@ -147,6 +235,7 @@ def select_active_episode(episode_id: str) -> dict[str, Any]:
         matched = episodes[0]
     if not matched:
         return {"success": False, "error": "No episodes found."}
+    matched = get_episode(matched["id"]) or matched
     return {
         "success": True,
         "episode_id": matched["id"],
@@ -218,7 +307,7 @@ CHECKPOINT_RESPONSE_SCHEMA = {
         },
         "assistantScript": {
             "type": "STRING",
-            "description": "35-to-50 word Personal Assistant Monday-morning briefing speaking directly to the employee. NEVER mention 'clearing tabs', 'stacking tabs', or 'removing duplicates'. Instead state: (1) What project you were working on and the exact last tab you worked on before freezing, (2) Which specific tabs/docs/code were left unfinished in the middle, and (3) What needs to be done next and any hard deadlines or urgent blockers.",
+            "description": "35-to-50 word Personal Assistant briefing speaking directly to the employee about this freeze. Only mention a day or time if it matches the actual freeze time provided; never assume Friday, Monday, or a weekend. NEVER mention 'clearing tabs', 'stacking tabs', or 'removing duplicates'. Instead state: (1) What project you were working on and the exact last tab you worked on before freezing, (2) Which specific tabs/docs/code were left unfinished in the middle, and (3) What needs to be done next and any hard deadlines or urgent blockers.",
         },
         "detectiveSummary": {
             "type": "OBJECT",
@@ -289,6 +378,45 @@ def _extract_domain(url: str) -> str:
         return url
 
 
+def _resolve_freeze_time(raw_payload: dict[str, Any]) -> dict[str, str]:
+    """Works out when the freeze happened, in the employee's local time when the extension provides it."""
+    iso = str(raw_payload.get("capturedAtIso") or "").strip()
+    try:
+        moment = datetime.fromisoformat(iso.replace("Z", "+00:00"))
+    except ValueError:
+        moment = datetime.now(timezone.utc)
+    iso = moment.astimezone(timezone.utc).isoformat()
+
+    tz_name = str(raw_payload.get("clientTimezone") or "").strip()
+    local = None
+    if tz_name:
+        try:
+            from zoneinfo import ZoneInfo  # pylint: disable=g-import-not-at-top
+
+            local = moment.astimezone(ZoneInfo(tz_name))
+        except Exception:
+            local = None
+    if local is None:
+        # Fall back to the browser's UTC offset (works even if the server has no tz database)
+        try:
+            offset_min = int(raw_payload.get("clientUtcOffsetMinutes"))
+            local = moment.astimezone(timezone(timedelta(minutes=offset_min)))
+            tz_name = tz_name or local.strftime("UTC%z")
+        except (TypeError, ValueError):
+            local = moment.astimezone(timezone.utc)
+            tz_name = "UTC"
+
+    hour = local.hour
+    part_of_day = "morning" if hour < 12 else "afternoon" if hour < 17 else "evening" if hour < 22 else "night"
+    clock = local.strftime("%I:%M %p").lstrip("0")
+    return {
+        "iso": iso,
+        "timezone": tz_name,
+        "label": local.strftime("%a, %b %d") + f" · {clock}",
+        "spoken": f"{local.strftime('%A, %B')} {local.day} at {clock} ({part_of_day}, {tz_name})",
+    }
+
+
 def freeze_active_window_checkpoint(raw_payload: dict[str, Any]) -> dict[str, Any]:
     """Runs the 4-Agent ADK analysis on the user's real Chrome window tabs with strict conciseness."""
     sanitized, privacy_report = sanitize_workspace_snapshot(raw_payload)
@@ -313,7 +441,10 @@ def freeze_active_window_checkpoint(raw_payload: dict[str, Any]) -> dict[str, An
         for i, t in enumerate(tabs)
     ]
 
+    freeze_time = _resolve_freeze_time(raw_payload)
+
     prompt_context = {
+        "frozenAt": freeze_time["spoken"],
         "windowId": sanitized.get("windowId", 1),
         "totalOpenTabs": len(tabs),
         "openTabsInCurrentWindow": compact_tabs_for_prompt,
@@ -322,7 +453,7 @@ def freeze_active_window_checkpoint(raw_payload: dict[str, Any]) -> dict[str, An
     }
 
     system_prompt = """You are an employee's sharp, executive Personal Assistant for 'Previously On...'.
-Imagine the employee logged out on Friday with many tabs open and just logged in on Monday morning. They do not want to read through 35 tabs—they want to know:
+The employee froze their browser window at the moment given in `frozenAt` (their local time) and will come back to it later: maybe minutes later after a meeting, the next morning, or after a holiday. They do not want to read through every tab; they want to know:
 1. What did I do and what was the exact LAST tab I worked on before freezing?
 2. Which specific tabs/documents/code did I leave in the middle that still need work?
 3. What is to be done next, and does anything have a hard deadline or urgent blocker?
@@ -331,6 +462,7 @@ STRICT RULES:
 - NEVER talk about our app's implementation! NEVER say things like "I've cleared out old tabs and duplicates", "I've stacked your tabs", or "I've isolated your core work".
 - In `assistantScript` (35-50 words max), speak directly to the employee about their actual work: name the last tab they worked on, the tasks left in the middle across their active tabs, what needs to be done first, and any deadlines/urgent blockers spotted.
 - In `firstFiveMinutesChecklist`, list 3 to 4 concrete 'Things To Be Done' in priority order (mentioning deadlines/target tabs).
+- TIME: The ONLY time fact you know is `frozenAt`. You do NOT know when the employee will listen. Never say "Friday", "Monday", "weekend", "yesterday", "this morning", or "welcome back from..." unless it is literally true of `frozenAt`. If you mention time, anchor it to the freeze, e.g. "When you froze this on Tuesday afternoon, you were...". Mentioning time is optional; skip it if it doesn't help.
 - Keep all fields ultra-concise (1 short sentence per field, 10-16 words max)."""
 
     parts: list[types.Part] = [
@@ -426,10 +558,9 @@ STRICT RULES:
     if enriched_tabs and not any(t["bucket"] == "core" for t in enriched_tabs):
         enriched_tabs[0]["bucket"] = "core"
 
-    existing = _load_saved_checkpoints()
-    ep_num = len(existing) + 1
-    timestamp_label = raw_payload.get("capturedAtClient") or datetime.now().strftime("%b %d, %I:%M %p")
-    new_id = f"ep-window-{datetime.now().strftime('%H%M%S')}"
+    ep_num = len(list_episode_summaries()) + 1
+    timestamp_label = freeze_time["label"]
+    new_id = f"ep-{datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:4]}"
 
     active_tab = next((t for t in enriched_tabs if t.get("active")), enriched_tabs[0] if enriched_tabs else None)
     active_tab_title = active_tab["title"] if active_tab else "Browser Window"
@@ -446,6 +577,8 @@ STRICT RULES:
         "episodeNumber": f"S01 • E{ep_num:02d}",
         "episodeTitle": (ai_result or {}).get("episodeTitle") or f"{active_tab_title[:45]}",
         "capturedAt": timestamp_label,
+        "capturedAtIso": freeze_time["iso"],
+        "clientTimezone": freeze_time["timezone"],
         "captureMode": f"Window #{sanitized.get('windowId', 1)} • {len(enriched_tabs)} Tabs",
         "windowId": sanitized.get("windowId", 1),
         "assistantScript": assistant_script,
@@ -483,6 +616,5 @@ STRICT RULES:
         "privacyReport": privacy_report,
     }
 
-    existing.insert(0, episode)
-    _save_checkpoints(existing)
+    _put_episode(episode)
     return episode

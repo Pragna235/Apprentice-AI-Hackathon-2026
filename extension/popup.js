@@ -272,7 +272,8 @@ async function freezeCurrentWindow() {
       ? [{ id: `sn-${Date.now()}`, timestampSec: 2, text: stickyText, color: "blue" }]
       : [];
 
-    const nowStr = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    const frozenAt = new Date();
+    const clientTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone || "";
 
     const resp = await fetch(`${serverUrl}/api/freeze`, {
       method: "POST",
@@ -280,7 +281,9 @@ async function freezeCurrentWindow() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         windowId: currentWindowId,
-        capturedAtClient: `Frozen Today at ${nowStr}`,
+        capturedAtIso: frozenAt.toISOString(),
+        clientTimezone,
+        clientUtcOffsetMinutes: -frozenAt.getTimezoneOffset(),
         captureMode: `Chrome Window #${currentWindowId} (${enrichedTabs.length} Real Tabs)`,
         tabs: enrichedTabs,
         stickyNotes,

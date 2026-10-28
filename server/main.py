@@ -39,9 +39,12 @@ from backend.tools import (
     capture_local_terminal_and_git_state,
     clear_all_episodes,
     current_user_email,
+    delete_episode,
     focus_evidence_on_screen,
     freeze_active_window_checkpoint,
     get_all_episodes,
+    get_episode,
+    list_episode_summaries,
     remove_tabs_from_episode,
     save_episode_audio_cache,
     select_active_episode,
@@ -164,12 +167,27 @@ async def execute_tool_async(name: str, args: dict[str, Any]) -> dict[str, Any]:
 
 @app.get("/api/episodes")
 async def api_get_episodes():
-    """Returns all real browser window checkpoints captured via the Chrome Extension."""
-    episodes = get_all_episodes()
+    """Returns lightweight summaries of every freeze the current user has taken (newest first)."""
+    episodes = await asyncio.to_thread(list_episode_summaries)
     return JSONResponse({
         "success": True,
         "episodes": episodes,
     })
+
+
+@app.get("/api/episodes/{episode_id}")
+async def api_get_episode(episode_id: str):
+    """Returns one full freeze (tabs, briefing, checklist, cached audio) for the current user."""
+    episode = await asyncio.to_thread(get_episode, episode_id)
+    if not episode:
+        return JSONResponse({"success": False, "error": "Not found"}, status_code=404)
+    return JSONResponse({"success": True, "episode": episode})
+
+
+@app.delete("/api/episodes/{episode_id}")
+async def api_delete_episode(episode_id: str):
+    """Deletes a single freeze for the current user."""
+    return JSONResponse(await asyncio.to_thread(delete_episode, episode_id))
 
 
 @app.delete("/api/episodes")
@@ -302,13 +320,13 @@ async def api_synthesize_recap_tts(request: Request):
 
     # Check if already cached on the episode
     if episode_id:
-        for ep in get_all_episodes():
-            if ep.get("id") == episode_id and ep.get("audioBase64"):
-                return JSONResponse({
-                    "success": True,
-                    "audioBase64": ep["audioBase64"],
-                    "mimeType": ep.get("audioMimeType", "audio/wav"),
-                })
+        ep = await asyncio.to_thread(get_episode, episode_id)
+        if ep and ep.get("audioBase64"):
+            return JSONResponse({
+                "success": True,
+                "audioBase64": ep["audioBase64"],
+                "mimeType": ep.get("audioMimeType", "audio/wav"),
+            })
 
     wav_b64 = await _synthesize_assistant_wav(script_text)
     if wav_b64:
@@ -331,8 +349,11 @@ async def api_ask_past_self(request: Request):
     episode_id = str(body.get("episodeId", "")).strip()
     persona = str(body.get("persona", "thriller")).strip()
 
-    episodes = get_all_episodes()
-    active_ep = next((e for e in episodes if e["id"] == episode_id), episodes[0] if episodes else {})
+    active_ep = await asyncio.to_thread(get_episode, episode_id)
+    if not active_ep:
+        summaries = await asyncio.to_thread(list_episode_summaries)
+        active_ep = (await asyncio.to_thread(get_episode, summaries[0]["id"])) if summaries else {}
+    active_ep = {k: v for k, v in (active_ep or {}).items() if k not in ("audioBase64", "screenshotDataUrl")}
 
     qa_schema = {
         "type": "OBJECT",
