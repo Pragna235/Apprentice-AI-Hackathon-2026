@@ -8,6 +8,15 @@ const DASHBOARD_URL_PATTERNS = [
   "http://127.0.0.1:*/*",
 ];
 
+// Private per-browser workspace ID: keeps each person's freezes separate without a sign-in.
+async function getWorkspaceId() {
+  const stored = await chrome.storage.local.get("workspaceId");
+  if (stored && stored.workspaceId) return stored.workspaceId;
+  const workspaceId = crypto.randomUUID() + "-" + crypto.randomUUID();
+  await chrome.storage.local.set({ workspaceId });
+  return workspaceId;
+}
+
 function isDashboardUrl(url) {
   if (!url || typeof url !== "string") return false;
   return (
@@ -153,6 +162,10 @@ async function executeBrowserAction(msg, senderTabId = null) {
 
   if (msg.action === "PING_BRIDGE") {
     return { ok: true, bridgeActive: true };
+  }
+
+  if (msg.action === "GET_WORKSPACE_ID") {
+    return { ok: true, workspaceId: await getWorkspaceId() };
   }
 
   const excludedIds = new Set();

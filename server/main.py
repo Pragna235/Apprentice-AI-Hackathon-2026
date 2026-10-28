@@ -4,6 +4,7 @@ import base64
 import io
 import json
 import os
+import re
 import sys
 import wave
 import zipfile
@@ -74,11 +75,27 @@ connected_websockets: dict[str, set[WebSocket]] = {}
 IAP_EMAIL_HEADER = "x-goog-authenticated-user-email"
 
 
-def _email_from_headers(headers) -> str:
-    """Returns the IAP-authenticated email (e.g. 'accounts.google.com:me@x.com' -> 'me@x.com')."""
+WORKSPACE_HEADER = "x-po-workspace"
+_WORKSPACE_ID_RE = re.compile(r"^[A-Za-z0-9-]{32,100}$")
+
+
+def _email_from_headers(headers, query_params=None) -> str:
+    """Identifies whose workspace a request belongs to.
+
+    1. An IAP-authenticated email, if IAP is enabled in front of the service.
+    2. Otherwise the private per-browser workspace ID created by the Chrome extension
+       (sent as the X-PO-Workspace header, or ?ws= for the WebSocket).
+    """
     raw = headers.get(IAP_EMAIL_HEADER, "") or ""
     email = raw.split(":", 1)[-1].strip().lower()
-    return email or DEFAULT_USER
+    if email:
+        return email
+    workspace_id = (headers.get(WORKSPACE_HEADER, "") or "").strip()
+    if not workspace_id and query_params is not None:
+        workspace_id = (query_params.get("ws", "") or "").strip()
+    if _WORKSPACE_ID_RE.match(workspace_id):
+        return f"ws-{workspace_id.lower()}"
+    return DEFAULT_USER
 
 
 # In production (Cloud Storage configured), never fall back to a shared anonymous workspace.
@@ -96,7 +113,7 @@ async def scope_request_to_user(request: Request, call_next):
         and request.url.path != "/api/extension.zip"
     ):
         return JSONResponse(
-            {"success": False, "error": "Sign-in required. Open the dashboard through IAP."},
+            {"success": False, "error": "Workspace not connected. Open the dashboard from the Previously On... extension."},
             status_code=401,
         )
     token = current_user_email.set(email)
@@ -458,7 +475,7 @@ USER QUESTION:
 @app.websocket("/ws")
 async def websocket_endpoint(websocket: WebSocket):
     await websocket.accept()
-    ws_user = _email_from_headers(websocket.headers)
+    ws_user = _email_from_headers(websocket.headers, websocket.query_params)
     if REQUIRE_IDENTITY and ws_user == DEFAULT_USER:
         await websocket.close(code=4401)
         return

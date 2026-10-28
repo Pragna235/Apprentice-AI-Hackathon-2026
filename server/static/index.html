@@ -48,6 +48,34 @@
     const { createRoot } = ReactDOM;
     const { MemoryRouter, Routes, Route } = ReactRouterDOM;
 
+    // ── PRIVATE PER-BROWSER WORKSPACE ─────────────────────────────────────────
+    // The extension opens the dashboard with #ws=<id>. We keep it in localStorage, strip it from the URL,
+    // and attach it to every API call so each person only ever sees their own freezes.
+    const WORKSPACE_STORAGE_KEY = 'previouslyOn.workspaceId';
+    let WORKSPACE_ID = '';
+    (function resolveWorkspace() {
+      const match = (window.location.hash || '').match(/ws=([A-Za-z0-9-]+)/);
+      try {
+        if (match) {
+          localStorage.setItem(WORKSPACE_STORAGE_KEY, match[1]);
+          window.history.replaceState(null, '', window.location.pathname + window.location.search);
+        }
+        WORKSPACE_ID = localStorage.getItem(WORKSPACE_STORAGE_KEY) || '';
+      } catch (e) {
+        WORKSPACE_ID = match ? match[1] : '';
+      }
+    })();
+
+    const originalFetch = window.fetch.bind(window);
+    window.fetch = function (url, options) {
+      if (typeof url === 'string' && url.indexOf('/api/') === 0 && WORKSPACE_ID) {
+        const opts = Object.assign({}, options || {});
+        opts.headers = Object.assign({}, opts.headers || {}, { 'X-PO-Workspace': WORKSPACE_ID });
+        return originalFetch(url, opts);
+      }
+      return originalFetch(url, options);
+    };
+
     // ── HELPER: COMMUNICATE WITH CHROME EXTENSION CONTENT BRIDGE ──────────────
     function sendExtensionCommand(action, payload, callback) {
       const requestId = 'req-' + Date.now() + '-' + Math.random().toString(36).slice(2, 7);
@@ -467,6 +495,16 @@
           sendExtensionCommand('PING_BRIDGE', {}, (res) => {
             if (res && res.ok) {
               setExtensionBridgeReady(true);
+              if (!WORKSPACE_ID) {
+                sendExtensionCommand('GET_WORKSPACE_ID', {}, (wsRes) => {
+                  if (wsRes && wsRes.ok && wsRes.workspaceId) {
+                    try {
+                      localStorage.setItem(WORKSPACE_STORAGE_KEY, wsRes.workspaceId);
+                    } catch (e) {}
+                    window.location.reload();
+                  }
+                });
+              }
             }
           });
         };
@@ -589,7 +627,9 @@
       // WebSocket listener for live window freezes & pre-warmed TTS audio cache
       useEffect(() => {
         const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-        const ws = new WebSocket(`${protocol}//${window.location.host}/ws`);
+        const ws = new WebSocket(
+          `${protocol}//${window.location.host}/ws` + (WORKSPACE_ID ? '?ws=' + encodeURIComponent(WORKSPACE_ID) : '')
+        );
 
         ws.onmessage = (event) => {
           if (typeof event.data !== 'string') return;
@@ -1070,7 +1110,7 @@
                     title="Only you can see this workspace"
                   >
                     <span className="material-symbols-outlined text-sm text-[#1E8E3E]">lock</span>
-                    <span>{userEmail}</span>
+                    <span>{userEmail.indexOf('ws-') === 0 ? 'Private workspace' : userEmail}</span>
                   </div>
                 )}
 
@@ -1114,7 +1154,7 @@
                   <div className="text-xs text-[#3C4043]">
                     <strong className="text-[#B06000]">Extension not connected to this page.</strong>{' '}
                     Close and Reopen can't control your real Chrome tabs until it is. Download the latest
-                    extension (v1.4.0), reload it in <code>chrome://extensions</code>, then refresh this page.
+                    extension (v1.5.0), reload it in <code>chrome://extensions</code>, then refresh this page.
                   </div>
                 </div>
                 <div className="flex items-center space-x-2">
@@ -1123,7 +1163,7 @@
                     download="previously-on-extension.zip"
                     className="px-3 py-1.5 rounded-xl bg-[#1A73E8] hover:bg-[#1557B0] text-white text-xs font-bold"
                   >
-                    Download v1.4.0
+                    Download v1.5.0
                   </a>
                   <button
                     onClick={() => window.location.reload()}
@@ -1167,11 +1207,20 @@
           {authError && (
             <main className="flex-1 max-w-xl w-full mx-auto p-8 flex items-center justify-center">
               <div className="bg-white border border-[#DADCE0] rounded-3xl p-8 shadow-sm w-full text-center space-y-3">
-                <span className="material-symbols-outlined text-3xl text-[#C5221F]">lock</span>
-                <h1 className="text-lg font-extrabold text-[#202124]">Sign-in required</h1>
-                <p className="text-xs text-[#5F6368]">
-                  Your workspace is private. Open this dashboard with your Google account to see your freezes.
+                <span className="material-symbols-outlined text-3xl text-[#1A73E8]">lock</span>
+                <h1 className="text-lg font-extrabold text-[#202124]">Connect your private workspace</h1>
+                <p className="text-xs text-[#5F6368] leading-relaxed">
+                  Your freezes are private to your browser. Click the ❄️ <strong>Previously On…</strong> extension icon
+                  and press <strong>Open Dashboard</strong> to open your workspace. New here? Install the extension first.
                 </p>
+                <a
+                  href="/api/extension.zip"
+                  download="previously-on-extension.zip"
+                  className="inline-flex items-center space-x-2 px-5 py-2.5 rounded-xl bg-[#1A73E8] hover:bg-[#1557B0] text-white text-xs font-bold shadow-sm"
+                >
+                  <span className="material-symbols-outlined text-base">download</span>
+                  <span>Download Chrome Extension (.zip)</span>
+                </a>
               </div>
             </main>
           )}

@@ -47,6 +47,15 @@ function extractTabDOMState() {
   };
 }
 
+// Private per-browser workspace ID: keeps each person's freezes separate without a sign-in.
+async function getWorkspaceId() {
+  const stored = await chrome.storage.local.get("workspaceId");
+  if (stored && stored.workspaceId) return stored.workspaceId;
+  const workspaceId = crypto.randomUUID() + "-" + crypto.randomUUID();
+  await chrome.storage.local.set({ workspaceId });
+  return workspaceId;
+}
+
 let currentWindowId = null;
 let currentTabs = [];
 
@@ -275,10 +284,10 @@ async function freezeCurrentWindow() {
     const frozenAt = new Date();
     const clientTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone || "";
 
+    const workspaceId = await getWorkspaceId();
     const resp = await fetch(`${serverUrl}/api/freeze`, {
       method: "POST",
-      credentials: "include",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", "X-PO-Workspace": workspaceId },
       body: JSON.stringify({
         windowId: currentWindowId,
         capturedAtIso: frozenAt.toISOString(),
@@ -304,7 +313,7 @@ async function freezeCurrentWindow() {
     }
   } catch (err) {
     statusEl.style.color = "#D93025";
-    statusEl.textContent = `Error: ${err.message}. Make sure you are signed into the Dashboard URL first.`;
+    statusEl.textContent = `Error: ${err.message}. Check your connection and try again.`;
   } finally {
     btn.disabled = false;
   }
@@ -312,14 +321,16 @@ async function freezeCurrentWindow() {
 
 async function openOrFocusDashboard() {
   const serverUrl = document.getElementById("server-url").value.replace(/\/$/, "");
+  // The workspace ID travels in the URL hash (never sent to the server in logs); the dashboard stores it.
+  const dashboardUrl = `${serverUrl}/#ws=${encodeURIComponent(await getWorkspaceId())}`;
   const allTabs = await chrome.tabs.query({});
   const existingTab = allTabs.find((t) => isDashboardSelfTab(t, serverUrl));
   if (existingTab && existingTab.id) {
-    await chrome.tabs.update(existingTab.id, { active: true });
+    await chrome.tabs.update(existingTab.id, { active: true, url: dashboardUrl });
     await chrome.windows.update(existingTab.windowId, { focused: true });
     await chrome.tabs.reload(existingTab.id);
   } else {
-    await chrome.tabs.create({ url: serverUrl });
+    await chrome.tabs.create({ url: dashboardUrl });
   }
 }
 
