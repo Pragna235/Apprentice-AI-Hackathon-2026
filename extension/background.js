@@ -236,6 +236,39 @@ async function executeBrowserAction(msg, senderTabId = null) {
     return { ok: true, reopenedCount: openedCount };
   }
 
+  if (msg.action === "GROUP_TABS") {
+    // Creates real Chrome tab groups: [{ name, color, tabs: [{ chromeTabId, url, title }] }]
+    const groups = Array.isArray(msg.groups) ? msg.groups : [];
+    const used = new Set(excludedIds);
+    const results = [];
+    for (const g of groups) {
+      const tabIds = [];
+      for (const item of g.tabs || []) {
+        const target = await findMatchingOpenTab(item, used);
+        if (target && target.id) {
+          used.add(target.id);
+          tabIds.push(target.id);
+        }
+      }
+      if (tabIds.length === 0) {
+        results.push({ id: g.id, name: g.name, groupedCount: 0 });
+        continue;
+      }
+      try {
+        const groupId = await chrome.tabs.group({ tabIds });
+        await chrome.tabGroups.update(groupId, {
+          title: g.name || "Group",
+          color: g.color || "blue",
+          collapsed: false,
+        });
+        results.push({ id: g.id, name: g.name, groupedCount: tabIds.length });
+      } catch (e) {
+        results.push({ id: g.id, name: g.name, groupedCount: 0, error: e.message });
+      }
+    }
+    return { ok: true, results };
+  }
+
   return { ok: false, error: "Unknown action" };
 }
 

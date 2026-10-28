@@ -46,6 +46,7 @@ from backend.tools import (
     get_all_episodes,
     get_episode,
     list_episode_summaries,
+    mark_groups_applied,
     remove_tabs_from_episode,
     save_episode_audio_cache,
     select_active_episode,
@@ -223,6 +224,13 @@ async def api_set_checklist(episode_id: str, request: Request):
     body = await request.json()
     indices = body.get("checkedItems", [])
     return JSONResponse(await asyncio.to_thread(set_checked_items, episode_id, indices))
+
+
+@app.post("/api/episodes/{episode_id}/groups-applied")
+async def api_groups_applied(episode_id: str, request: Request):
+    """Records which suggested tab groups were created in the user's browser."""
+    body = await request.json()
+    return JSONResponse(await asyncio.to_thread(mark_groups_applied, episode_id, body.get("groupIds", [])))
 
 
 @app.delete("/api/episodes/{episode_id}")

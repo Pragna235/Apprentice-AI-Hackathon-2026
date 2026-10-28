@@ -1,13 +1,14 @@
 {
   "manifest_version": 3,
   "name": "Previously On... — Freeze My Brain",
-  "version": "1.6.0",
+  "version": "1.7.0",
   "description": "Active-Window Chrome Tab Capture & Live Tab Controller for Previously On...",
   "permissions": [
     "tabs",
     "activeTab",
     "scripting",
-    "storage"
+    "storage",
+    "tabGroups"
   ],
   "host_permissions": [
     "<all_urls>"

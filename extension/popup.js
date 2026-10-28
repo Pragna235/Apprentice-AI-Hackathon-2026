@@ -213,6 +213,17 @@ async function freezeCurrentWindow() {
   try {
     const enrichedTabs = [];
 
+    // Read the user's existing Chrome tab groups in this window (name + color)
+    const groupInfo = {};
+    try {
+      if (chrome.tabGroups) {
+        const groups = await chrome.tabGroups.query({ windowId: currentWindowId });
+        groups.forEach((g) => {
+          groupInfo[g.id] = { id: g.id, title: g.title || "", color: g.color || "grey", tabCount: 0 };
+        });
+      }
+    } catch (e) {}
+
     for (let i = 0; i < currentTabs.length; i++) {
       const tab = currentTabs[i];
       let domState = {
@@ -264,6 +275,9 @@ async function freezeCurrentWindow() {
         pinned: Boolean(tab.pinned),
         audible: Boolean(tab.audible),
         lastAccessed: lastAccessedLabel,
+        groupId: typeof tab.groupId === "number" ? tab.groupId : -1,
+        groupTitle: groupInfo[tab.groupId] ? groupInfo[tab.groupId].title || "(unnamed group)" : "",
+        groupColor: groupInfo[tab.groupId] ? groupInfo[tab.groupId].color : "",
         ...domState,
       });
     }
@@ -298,6 +312,10 @@ async function freezeCurrentWindow() {
         tabs: enrichedTabs,
         stickyNotes,
         screenshotDataUrl,
+        tabGroups: Object.values(groupInfo).map((g) => ({
+          ...g,
+          tabCount: enrichedTabs.filter((t) => t.groupId === g.id).length,
+        })),
         screenshotTabTitle: (currentTabs.find((t) => t.active) || {}).title || "",
         screenshotTabUrl: (currentTabs.find((t) => t.active) || {}).url || "",
       }),

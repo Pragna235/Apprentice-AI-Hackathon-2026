@@ -365,6 +365,23 @@ CHECKPOINT_RESPONSE_SCHEMA = {
                 "required": ["id", "bucket", "aiSummary"],
             },
         },
+        "suggestedGroups": {
+            "type": "ARRAY",
+            "description": "2 to 5 Chrome tab groups for tabs that are NOT already in a group (groupTitle empty). Cluster by real project/topic (e.g. 'Myntra Use Case', 'Hackathon Build'). Each group needs at least 2 tabs. Never include a tab that already has a groupTitle. Return [] if nothing sensible.",
+            "items": {
+                "type": "OBJECT",
+                "properties": {
+                    "name": {"type": "STRING", "description": "Short group label, 1-3 words."},
+                    "color": {
+                        "type": "STRING",
+                        "description": "One of: grey, blue, red, yellow, green, pink, purple, cyan, orange.",
+                    },
+                    "reason": {"type": "STRING", "description": "Max 10 words: why these tabs belong together."},
+                    "tabIds": {"type": "ARRAY", "items": {"type": "STRING"}},
+                },
+                "required": ["name", "color", "reason", "tabIds"],
+            },
+        },
         "firstFiveMinutesChecklist": {
             "type": "ARRAY",
             "description": "3 to 4 concrete, high-priority 'Things To Be Done' checklist items (max 12 words each) naming the exact task/tab to finish and any deadline.",
@@ -376,6 +393,7 @@ CHECKPOINT_RESPONSE_SCHEMA = {
         "assistantScript",
         "detectiveSummary",
         "triagedTabs",
+        "suggestedGroups",
         "firstFiveMinutesChecklist",
     ],
 }
@@ -387,6 +405,44 @@ def _extract_domain(url: str) -> str:
         return parsed.netloc or url
     except Exception:
         return url
+
+
+CHROME_GROUP_COLORS = ("grey", "blue", "red", "yellow", "green", "pink", "purple", "cyan", "orange")
+
+
+def _clean_suggested_groups(raw_groups: Any, enriched_tabs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Keeps only valid AI group suggestions: real, currently-ungrouped tabs, at least 2 per group."""
+    ungrouped = {t["id"] for t in enriched_tabs if not t.get("groupTitle") and (t.get("groupId", -1) in (-1, None))}
+    used: set[str] = set()
+    cleaned = []
+    for g in raw_groups or []:
+        tab_ids = [tid for tid in (g.get("tabIds") or []) if tid in ungrouped and tid not in used]
+        if len(tab_ids) < 2:
+            continue
+        used.update(tab_ids)
+        color = str(g.get("color") or "").lower()
+        cleaned.append({
+            "id": f"sg-{len(cleaned) + 1}",
+            "name": str(g.get("name") or "Group")[:30],
+            "color": color if color in CHROME_GROUP_COLORS else CHROME_GROUP_COLORS[(len(cleaned) + 1) % 9],
+            "reason": str(g.get("reason") or "")[:120],
+            "tabIds": tab_ids,
+            "applied": False,
+        })
+    return cleaned[:5]
+
+
+def mark_groups_applied(episode_id: str, group_ids: list[str]) -> dict[str, Any]:
+    """Remembers which suggested groups the user has applied in their browser."""
+    ep = get_episode(episode_id)
+    if not ep:
+        return {"success": False, "error": "Episode not found"}
+    applied = set(group_ids or [])
+    for g in ep.get("suggestedGroups") or []:
+        if g.get("id") in applied:
+            g["applied"] = True
+    _write_json(_episode_key(episode_id), ep)
+    return {"success": True, "suggestedGroups": ep.get("suggestedGroups") or []}
 
 
 def _resolve_freeze_time(raw_payload: dict[str, Any]) -> dict[str, str]:
@@ -448,6 +504,7 @@ def freeze_active_window_checkpoint(raw_payload: dict[str, Any]) -> dict[str, An
             "selectedText": (t.get("selectedText") or "")[:200],
             "unsavedDrafts": (t.get("unsavedDrafts") or [])[:2],
             "snippet": (t.get("visibleTextSnippet") or "")[:350],
+            "groupTitle": t.get("groupTitle") or "",
         }
         for i, t in enumerate(tabs)
     ]
@@ -459,6 +516,10 @@ def freeze_active_window_checkpoint(raw_payload: dict[str, Any]) -> dict[str, An
         "windowId": sanitized.get("windowId", 1),
         "totalOpenTabs": len(tabs),
         "openTabsInCurrentWindow": compact_tabs_for_prompt,
+        "existingTabGroups": [
+            {"title": g.get("title") or "(unnamed)", "color": g.get("color"), "tabCount": g.get("tabCount", 0)}
+            for g in (sanitized.get("tabGroups") or [])
+        ],
         "stickyNotes": sticky_notes,
         "spokenVoiceTranscript": voice_transcript,
     }
@@ -474,6 +535,7 @@ STRICT RULES:
 - In `assistantScript` (35-50 words max), speak directly to the employee about their actual work: name the last tab they worked on, the tasks left in the middle across their active tabs, what needs to be done first, and any deadlines/urgent blockers spotted.
 - In `firstFiveMinutesChecklist`, list 3 to 4 concrete 'Things To Be Done' in priority order (mentioning deadlines/target tabs).
 - TIME: The ONLY time fact you know is `frozenAt`. You do NOT know when the employee will listen. Never say "Friday", "Monday", "weekend", "yesterday", "this morning", or "welcome back from..." unless it is literally true of `frozenAt`. If you mention time, anchor it to the freeze, e.g. "When you froze this on Tuesday afternoon, you were...". Mentioning time is optional; skip it if it doesn't help.
+- GROUPS: The employee may already use Chrome tab groups (`existingTabGroups`, and `groupTitle` on each tab). Respect them: treat a group's name as a strong hint of what that project is, and never regroup tabs that already have a groupTitle. In `suggestedGroups`, cluster the remaining ungrouped tabs by real project/topic.
 - Keep all fields ultra-concise (1 short sentence per field, 10-16 words max)."""
 
     parts: list[types.Part] = [
@@ -553,6 +615,9 @@ STRICT RULES:
             "pinned": bool(t.get("pinned", False)),
             "audible": bool(t.get("audible", False)),
             "lastAccessed": t.get("lastAccessed", "Open"),
+            "groupId": t.get("groupId", -1),
+            "groupTitle": t.get("groupTitle") or "",
+            "groupColor": t.get("groupColor") or "",
             "bucket": raw_bucket,
             "aiSummary": match.get(
                 "aiSummary",
@@ -623,6 +688,15 @@ STRICT RULES:
                 "Complete remaining priority action items before deadline.",
             ],
         )[:4],
+        "existingGroups": [
+            {
+                "title": g.get("title") or "(unnamed)",
+                "color": g.get("color") or "grey",
+                "tabIds": [t["id"] for t in enriched_tabs if t.get("groupId") == g.get("id")],
+            }
+            for g in (sanitized.get("tabGroups") or [])
+        ],
+        "suggestedGroups": _clean_suggested_groups((ai_result or {}).get("suggestedGroups"), enriched_tabs),
         "screenshotDataUrl": screenshot_data_url,
         "screenshotTabTitle": str(sanitized.get("screenshotTabTitle") or (active_tab or {}).get("title", ""))[:200],
         "privacyReport": privacy_report,
