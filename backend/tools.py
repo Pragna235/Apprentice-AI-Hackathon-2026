@@ -432,6 +432,19 @@ def _clean_suggested_groups(raw_groups: Any, enriched_tabs: list[dict[str, Any]]
     return cleaned[:5]
 
 
+def update_suggested_group_tabs(episode_id: str, group_id: str, tab_ids: list[str]) -> dict[str, Any]:
+    """Saves the user's edits to a proposed group (e.g. tabs they removed before grouping)."""
+    ep = get_episode(episode_id)
+    if not ep:
+        return {"success": False, "error": "Episode not found"}
+    valid = {t.get("id") for t in ep.get("tabs") or []}
+    for g in ep.get("suggestedGroups") or []:
+        if g.get("id") == group_id and not g.get("applied"):
+            g["tabIds"] = [tid for tid in tab_ids or [] if tid in valid]
+    _write_json(_episode_key(episode_id), ep)
+    return {"success": True, "suggestedGroups": ep.get("suggestedGroups") or []}
+
+
 def mark_groups_applied(episode_id: str, group_ids: list[str]) -> dict[str, Any]:
     """Remembers which suggested groups the user has applied in their browser."""
     ep = get_episode(episode_id)

@@ -47,6 +47,7 @@ from backend.tools import (
     get_episode,
     list_episode_summaries,
     mark_groups_applied,
+    update_suggested_group_tabs,
     remove_tabs_from_episode,
     save_episode_audio_cache,
     select_active_episode,
@@ -224,6 +225,15 @@ async def api_set_checklist(episode_id: str, request: Request):
     body = await request.json()
     indices = body.get("checkedItems", [])
     return JSONResponse(await asyncio.to_thread(set_checked_items, episode_id, indices))
+
+
+@app.post("/api/episodes/{episode_id}/suggested-groups/{group_id}")
+async def api_update_suggested_group(episode_id: str, group_id: str, request: Request):
+    """Saves which tabs remain in a proposed group after the user reviews it."""
+    body = await request.json()
+    return JSONResponse(
+        await asyncio.to_thread(update_suggested_group_tabs, episode_id, group_id, body.get("tabIds", []))
+    )
 
 
 @app.post("/api/episodes/{episode_id}/groups-applied")
