@@ -104,7 +104,7 @@ function findMatchingBrowserTab(allBrowserTabs, item, excludedIds, serverUrl) {
   return null;
 }
 
-async function ensureDashboardBridgeAndDrainQueue(serverUrl) {
+async function ensureDashboardBridge(serverUrl) {
   // 1. Inject content_bridge.js into any open Dashboard tabs so Close buttons work live
   try {
     const allTabs = await chrome.tabs.query({});
@@ -119,54 +119,12 @@ async function ensureDashboardBridgeAndDrainQueue(serverUrl) {
       }
     }
   } catch (e) {}
-
-  // 2. Drain any pending tab close/reopen actions queued from the Dashboard
-  try {
-    const actResp = await fetch(`${serverUrl}/api/pending-tab-actions`, { credentials: "include" });
-    if (actResp.ok) {
-      const actData = await actResp.json();
-      if (actData && Array.isArray(actData.actions) && actData.actions.length > 0) {
-        const allBrowserTabs = await chrome.tabs.query({});
-        const excludedIds = new Set();
-        for (const act of actData.actions) {
-          if (act.action === "CLOSE_TAB") {
-            const target = findMatchingBrowserTab(allBrowserTabs, act, excludedIds, serverUrl);
-            if (target && target.id) {
-              excludedIds.add(target.id);
-              try {
-                await chrome.tabs.remove(target.id);
-              } catch (e) {}
-            }
-          } else if (act.action === "CLOSE_TABS" && Array.isArray(act.tabs)) {
-            for (const item of act.tabs) {
-              const target = findMatchingBrowserTab(allBrowserTabs, item, excludedIds, serverUrl);
-              if (target && target.id) {
-                excludedIds.add(target.id);
-                try {
-                  await chrome.tabs.remove(target.id);
-                } catch (e) {}
-              }
-            }
-          } else if (act.action === "REOPEN_TABS" && Array.isArray(act.tabs)) {
-            for (let i = 0; i < act.tabs.length; i++) {
-              const u = act.tabs[i].url;
-              if (u && (u.startsWith("http://") || u.startsWith("https://"))) {
-                try {
-                  await chrome.tabs.create({ url: u, active: i === 0 });
-                } catch (e) {}
-              }
-            }
-          }
-        }
-      }
-    }
-  } catch (e) {}
 }
 
 async function scanCurrentWindow() {
   const serverUrl = document.getElementById("server-url").value.replace(/\/$/, "");
 
-  await ensureDashboardBridgeAndDrainQueue(serverUrl);
+  await ensureDashboardBridge(serverUrl);
 
   // If the extension was originally loaded at v1.0.0 before background.js was added to manifest.json,
   // reload the extension runtime once so Chrome registers the background service worker permanently.
@@ -332,7 +290,7 @@ async function freezeCurrentWindow() {
 
     const data = await resp.json();
     if (data && data.success) {
-      await ensureDashboardBridgeAndDrainQueue(serverUrl);
+      await ensureDashboardBridge(serverUrl);
       statusEl.style.color = "#137333";
       statusEl.textContent = `✅ Captured ${enrichedTabs.length} tabs! Click "Open Dashboard" below.`;
       openBtn.classList.add("ready-highlight");

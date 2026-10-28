@@ -221,6 +221,14 @@
       const [isPlayingRecap, setIsPlayingRecap] = useState(false);
       const [highlightedNotice, setHighlightedNotice] = useState('');
       const [checkedTasks, setCheckedTasks] = useState({});
+      const [userEmail, setUserEmail] = useState('');
+
+      useEffect(() => {
+        fetch('/api/me')
+          .then((res) => res.json())
+          .then((data) => setUserEmail((data && data.email) || ''))
+          .catch(() => {});
+      }, []);
 
       const ttsAudioRef = useRef(null);
       const playbackSessionRef = useRef(0);
@@ -539,76 +547,10 @@
         );
       };
 
-      const handleCloseSingleTab = (tab) => {
-        if (!activeEpisode) return;
-        const epId = activeEpisode.id;
+      const NOT_CONNECTED_MSG =
+        '⚠️ The Previously On… extension is not connected to this page, so your real Chrome tab was NOT closed. Reload the extension in chrome://extensions, then refresh this dashboard.';
 
-        // 1. Remove tab immediately from Dashboard UI
-        setEpisodes((prev) =>
-          prev.map((ep) =>
-            ep.id === epId
-              ? Object.assign({}, ep, { tabs: (ep.tabs || []).filter((t) => t.id !== tab.id) })
-              : ep
-          )
-        );
-
-        // 2. If this tab was opened from the Dashboard via window.open, close its handle immediately
-        const closedViaHandle = closeTrackedWindowHandle(tab);
-
-        // 3. Close the actual tab in the user's Chrome window via Extension Bridge (and server fallback queue)
-        const tabPayload = {
-          chromeTabId: tab.chromeTabId,
-          windowId: tab.chromeWindowId || activeEpisode.windowId,
-          url: tab.url,
-          title: tab.title,
-          domain: tab.domain
-        };
-
-        sendExtensionCommand('CLOSE_TAB', tabPayload, (res) => {
-          if (res && res.ok) {
-            setExtensionBridgeReady(true);
-          }
-          const closedDirectly = Boolean((res && res.closedInBrowser) || closedViaHandle);
-          if (closedDirectly) {
-            setHighlightedNotice(`🗑️ Closed "${tab.title}" in your Chrome browser window`);
-          } else if (res && res.ok && !res.closedInBrowser) {
-            setHighlightedNotice(`🗑️ Removed "${tab.title}" (tab was already closed in Chrome)`);
-          } else {
-            setHighlightedNotice(
-              `🗑️ Queued "${tab.title}" to close — click the ❄️ Previously On… Extension icon in your toolbar (or reload the extension in chrome://extensions) so live browser tabs close immediately.`
-            );
-          }
-
-          fetch('/api/episodes/close-tabs', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              episodeId: epId,
-              tabIds: [tab.id],
-              browserTabs: [tabPayload],
-              queueForExtension: !closedDirectly
-            })
-          }).catch(() => {});
-        });
-      };
-
-      const handleCloseTabBatch = (tabList, label) => {
-        if (!activeEpisode || !tabList || tabList.length === 0) return;
-        const tabIds = tabList.map((t) => t.id);
-        const browserTabsPayload = tabList.map((t) => ({
-          chromeTabId: t.chromeTabId,
-          windowId: t.chromeWindowId || activeEpisode.windowId,
-          url: t.url,
-          title: t.title,
-          domain: t.domain
-        }));
-
-        let closedViaHandles = 0;
-        tabList.forEach((t) => {
-          if (closeTrackedWindowHandle(t)) closedViaHandles++;
-        });
-
-        const epId = activeEpisode.id;
+      const removeTabsFromDashboard = (epId, tabIds) => {
         setEpisodes((prev) =>
           prev.map((ep) =>
             ep.id === epId
@@ -618,24 +560,68 @@
               : ep
           )
         );
+        fetch('/api/episodes/close-tabs', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ episodeId: epId, tabIds: tabIds })
+        }).catch(() => {});
+      };
 
-        sendExtensionCommand('CLOSE_TABS', { tabs: browserTabsPayload }, (res) => {
+      const toBrowserTabPayload = (t) => ({
+        chromeTabId: t.chromeTabId,
+        windowId: t.chromeWindowId || (activeEpisode && activeEpisode.windowId),
+        url: t.url,
+        title: t.title,
+        domain: t.domain
+      });
+
+      // Close = close the real tab in THIS browser via the extension, then drop it from the dashboard.
+      // If the extension isn't connected, the card stays so the dashboard never lies about what's open.
+      const handleCloseSingleTab = (tab) => {
+        if (!activeEpisode) return;
+        const epId = activeEpisode.id;
+        const closedViaHandle = closeTrackedWindowHandle(tab);
+
+        sendExtensionCommand('CLOSE_TAB', toBrowserTabPayload(tab), (res) => {
+          const extensionAnswered = Boolean(res && res.ok);
+          if (extensionAnswered) setExtensionBridgeReady(true);
+          else if (!closedViaHandle) setExtensionBridgeReady(false);
+
+          if ((res && res.closedInBrowser) || closedViaHandle) {
+            removeTabsFromDashboard(epId, [tab.id]);
+            setHighlightedNotice(`🗑️ Closed "${tab.title}" in your Chrome window`);
+          } else if (extensionAnswered) {
+            removeTabsFromDashboard(epId, [tab.id]);
+            setHighlightedNotice(`🗑️ Removed "${tab.title}" (it was already closed in Chrome)`);
+          } else {
+            setHighlightedNotice(NOT_CONNECTED_MSG);
+          }
+        });
+      };
+
+      const handleCloseTabBatch = (tabList, label) => {
+        if (!activeEpisode || !tabList || tabList.length === 0) return;
+        const epId = activeEpisode.id;
+        const tabIds = tabList.map((t) => t.id);
+        let closedViaHandles = 0;
+        tabList.forEach((t) => {
+          if (closeTrackedWindowHandle(t)) closedViaHandles++;
+        });
+
+        sendExtensionCommand('CLOSE_TABS', { tabs: tabList.map(toBrowserTabPayload) }, (res) => {
           if (res && res.ok) {
             setExtensionBridgeReady(true);
+            removeTabsFromDashboard(epId, tabIds);
+            setHighlightedNotice(
+              `🗑️ Closed ${res.closedCount || 0} ${label} tabs in Chrome (${tabList.length - (res.closedCount || 0)} were already closed)`
+            );
+          } else if (closedViaHandles > 0) {
+            removeTabsFromDashboard(epId, tabIds);
+            setHighlightedNotice(`🗑️ Closed ${closedViaHandles} ${label} tabs`);
+          } else {
+            setExtensionBridgeReady(false);
+            setHighlightedNotice(NOT_CONNECTED_MSG);
           }
-          const closedDirectly = Boolean((res && res.closedInBrowser) || closedViaHandles > 0);
-          setHighlightedNotice(`🗑️ Closed ${tabList.length} ${label} tabs in your browser window!`);
-
-          fetch('/api/episodes/close-tabs', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              episodeId: epId,
-              tabIds: tabIds,
-              browserTabs: browserTabsPayload,
-              queueForExtension: !closedDirectly
-            })
-          }).catch(() => {});
         });
       };
 
@@ -644,60 +630,36 @@
         const validTabs = tabList.filter((t) => t.url && t.url.indexOf('http') === 0);
         if (validTabs.length === 0) return;
 
-        sendExtensionCommand(
-          'REOPEN_TABS',
-          {
-            tabs: validTabs.map((t) => ({
-              chromeTabId: t.chromeTabId,
-              windowId: t.chromeWindowId,
-              url: t.url,
-              title: t.title,
-              domain: t.domain
-            }))
-          },
-          (res) => {
-            if (res && res.ok) {
-              setExtensionBridgeReady(true);
-              setHighlightedNotice(`🚀 Reopened all ${validTabs.length} ${label} in Chrome!`);
-              return;
-            }
-
-            // Fallback if extension bridge isn't active yet: queue for extension AND open via window.open
-            fetch('/api/pending-tab-actions', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                action: 'REOPEN_TABS',
-                tabs: validTabs.map((t) => ({
-                  chromeTabId: t.chromeTabId,
-                  windowId: t.chromeWindowId,
-                  url: t.url,
-                  title: t.title,
-                  domain: t.domain
-                }))
-              })
-            }).catch(() => {});
-
-            let openedViaWindow = 0;
-            for (let i = 0; i < validTabs.length; i++) {
-              const t = validTabs[i];
-              const win = window.open(t.url, '_blank');
-              if (win) {
-                openedViaWindow++;
-                if (t.id) openedTabWindowsRef.current[t.id] = win;
-                openedTabWindowsRef.current[t.url] = win;
-              }
-            }
-
-            if (openedViaWindow >= validTabs.length) {
-              setHighlightedNotice(`🚀 Reopened all ${validTabs.length} ${label} in Chrome!`);
-            } else {
-              setHighlightedNotice(
-                `🚀 Reopening ${validTabs.length} ${label}! (Click the ❄️ Extension icon or reload in chrome://extensions so multi-tab actions run without popup blockers)`
-              );
+        // Without the extension, open the tabs synchronously inside the click so Chrome allows them.
+        if (!extensionBridgeReady) {
+          let openedViaWindow = 0;
+          for (let i = 0; i < validTabs.length; i++) {
+            const t = validTabs[i];
+            const win = window.open(t.url, '_blank');
+            if (win) {
+              openedViaWindow++;
+              if (t.id) openedTabWindowsRef.current[t.id] = win;
+              openedTabWindowsRef.current[t.url] = win;
             }
           }
-        );
+          setHighlightedNotice(
+            openedViaWindow >= validTabs.length
+              ? `🚀 Reopened all ${validTabs.length} ${label}`
+              : `🚀 Opened ${openedViaWindow} of ${validTabs.length} ${label}. Chrome blocked the rest; allow pop-ups for this site, or connect the extension to open them all.`
+          );
+          return;
+        }
+
+        sendExtensionCommand('REOPEN_TABS', { tabs: validTabs.map(toBrowserTabPayload) }, (res) => {
+          if (res && res.ok) {
+            setHighlightedNotice(`🚀 Reopened all ${res.reopenedCount || validTabs.length} ${label} in Chrome!`);
+          } else {
+            setExtensionBridgeReady(false);
+            setHighlightedNotice(
+              '⚠️ The extension did not respond. Reload it in chrome://extensions, refresh this page, and click again.'
+            );
+          }
+        });
       };
 
       const handleClearAllEpisodes = () => {
@@ -806,6 +768,16 @@
                   </div>
                 )}
 
+                {userEmail && (
+                  <div
+                    className="flex items-center space-x-1.5 px-3 py-1.5 rounded-xl bg-[#F8F9FA] border border-[#DADCE0] text-xs font-bold text-[#3C4043]"
+                    title="Only you can see this workspace"
+                  >
+                    <span className="material-symbols-outlined text-sm text-[#1E8E3E]">lock</span>
+                    <span>{userEmail}</span>
+                  </div>
+                )}
+
                 <a
                   href="/api/extension.zip"
                   download="previously-on-extension.zip"
@@ -835,6 +807,37 @@
               </div>
             </div>
           </header>
+
+          {/* Extension Not Connected Banner */}
+          {!extensionBridgeReady && (
+            <div className="bg-[#FEF7E0] border-b-2 border-[#FBBC04] px-6 py-3">
+              <div className="max-w-[1440px] mx-auto flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center space-x-2.5">
+                  <span className="material-symbols-outlined text-[#B06000]">link_off</span>
+                  <div className="text-xs text-[#3C4043]">
+                    <strong className="text-[#B06000]">Extension not connected to this page.</strong>{' '}
+                    Close and Reopen can't control your real Chrome tabs until it is. Download the latest
+                    extension (v1.3.0), reload it in <code>chrome://extensions</code>, then refresh this page.
+                  </div>
+                </div>
+                <div className="flex items-center space-x-2">
+                  <a
+                    href="/api/extension.zip"
+                    download="previously-on-extension.zip"
+                    className="px-3 py-1.5 rounded-xl bg-[#1A73E8] hover:bg-[#1557B0] text-white text-xs font-bold"
+                  >
+                    Download v1.3.0
+                  </a>
+                  <button
+                    onClick={() => window.location.reload()}
+                    className="px-3 py-1.5 rounded-xl bg-white hover:bg-[#F1F3F4] border border-[#DADCE0] text-xs font-bold text-[#3C4043]"
+                  >
+                    Refresh Page
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
 
           {/* Toast Callout */}
           {highlightedNotice && (

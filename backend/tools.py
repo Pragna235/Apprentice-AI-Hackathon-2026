@@ -1,7 +1,9 @@
 # Tools for Previously On... Google ADK Multi-Agent System (Concise Personal Assistant & 3-Stack Tab Triage)
 import base64
+import contextvars
 import json
 import os
+import re
 from datetime import datetime
 from typing import Any
 from urllib.parse import urlparse
@@ -13,6 +15,31 @@ from backend.privacy_guard import sanitize_workspace_snapshot
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CHECKPOINTS_FILE = os.path.join(BASE_DIR, "checkpoints.json")
+
+# Per-user scoping: the Cloud Run proxy sets this from the IAP-authenticated email on every request,
+# so each employee only ever reads and writes their own captured windows.
+DEFAULT_USER = "local-dev"
+current_user_email: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "current_user_email", default=DEFAULT_USER
+)
+
+# When set (on Cloud Run), checkpoints persist in Cloud Storage instead of the container's ephemeral disk.
+CHECKPOINTS_BUCKET = os.environ.get("CHECKPOINTS_BUCKET", "").strip()
+_gcs_bucket = None
+
+
+def _user_key() -> str:
+    email = (current_user_email.get() or DEFAULT_USER).strip().lower()
+    return re.sub(r"[^a-z0-9@._-]", "_", email) or DEFAULT_USER
+
+
+def _get_gcs_bucket():
+    global _gcs_bucket
+    if _gcs_bucket is None:
+        from google.cloud import storage  # pylint: disable=g-import-not-at-top
+
+        _gcs_bucket = storage.Client().bucket(CHECKPOINTS_BUCKET)
+    return _gcs_bucket
 
 
 def _get_genai_client() -> genai.Client:
@@ -27,23 +54,39 @@ def _get_genai_client() -> genai.Client:
 
 
 def _load_saved_checkpoints() -> list[dict[str, Any]]:
-    if os.path.exists(CHECKPOINTS_FILE):
-        try:
-            with open(CHECKPOINTS_FILE, "r") as f:
+    """Loads the current user's checkpoints (Cloud Storage on Cloud Run, local file otherwise)."""
+    try:
+        if CHECKPOINTS_BUCKET:
+            blob = _get_gcs_bucket().blob(f"users/{_user_key()}/checkpoints.json")
+            if not blob.exists():
+                return []
+            data = json.loads(blob.download_as_text())
+        else:
+            path = os.path.join(BASE_DIR, f"checkpoints_{_user_key()}.json")
+            if not os.path.exists(path):
+                return []
+            with open(path, "r") as f:
                 data = json.load(f)
-                if isinstance(data, list):
-                    return data
-        except Exception as e:
-            print(f"Warning loading checkpoints.json: {e}")
+        if isinstance(data, list):
+            return data
+    except Exception as e:
+        print(f"Warning loading checkpoints for {_user_key()}: {e}")
     return []
 
 
 def _save_checkpoints(episodes: list[dict[str, Any]]) -> None:
+    """Saves the current user's checkpoints."""
     try:
-        with open(CHECKPOINTS_FILE, "w") as f:
-            json.dump(episodes, f, indent=2)
+        payload = json.dumps(episodes)
+        if CHECKPOINTS_BUCKET:
+            blob = _get_gcs_bucket().blob(f"users/{_user_key()}/checkpoints.json")
+            blob.upload_from_string(payload, content_type="application/json")
+        else:
+            path = os.path.join(BASE_DIR, f"checkpoints_{_user_key()}.json")
+            with open(path, "w") as f:
+                f.write(payload)
     except Exception as e:
-        print(f"Warning saving checkpoints.json: {e}")
+        print(f"Warning saving checkpoints for {_user_key()}: {e}")
 
 
 def get_all_episodes() -> list[dict[str, Any]]:

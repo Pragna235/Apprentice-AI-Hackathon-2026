@@ -35,8 +35,10 @@ from google.genai import types
 
 from backend.agent import root_agent
 from backend.tools import (
+    DEFAULT_USER,
     capture_local_terminal_and_git_state,
     clear_all_episodes,
+    current_user_email,
     focus_evidence_on_screen,
     freeze_active_window_checkpoint,
     get_all_episodes,
@@ -63,8 +65,26 @@ client = genai.Client(
     location=os.environ.get("GOOGLE_CLOUD_LOCATION", "us-central1"),
 )
 
-connected_websockets: set[WebSocket] = set()
-pending_browser_actions: list[dict[str, Any]] = []
+connected_websockets: dict[str, set[WebSocket]] = {}
+
+IAP_EMAIL_HEADER = "x-goog-authenticated-user-email"
+
+
+def _email_from_headers(headers) -> str:
+    """Returns the IAP-authenticated email (e.g. 'accounts.google.com:me@x.com' -> 'me@x.com')."""
+    raw = headers.get(IAP_EMAIL_HEADER, "") or ""
+    email = raw.split(":", 1)[-1].strip().lower()
+    return email or DEFAULT_USER
+
+
+@app.middleware("http")
+async def scope_request_to_user(request: Request, call_next):
+    """Scopes every API call to the IAP-authenticated user so dashboards are private per employee."""
+    token = current_user_email.set(_email_from_headers(request.headers))
+    try:
+        return await call_next(request)
+    finally:
+        current_user_email.reset(token)
 
 
 def _pcm_to_wav_base64(pcm_bytes: bytes, sample_rate: int = 24000) -> str:
@@ -79,15 +99,16 @@ def _pcm_to_wav_base64(pcm_bytes: bytes, sample_rate: int = 24000) -> str:
 
 
 async def broadcast_json(packet: dict[str, Any]) -> None:
-    """Broadcasts an event (such as a newly frozen window checkpoint) to all open Dashboard clients."""
+    """Sends a live event (such as a newly frozen window) only to the current user's open dashboards."""
+    user_sockets = connected_websockets.get(current_user_email.get(), set())
     stale = []
-    for ws in list(connected_websockets):
+    for ws in list(user_sockets):
         try:
             await ws.send_json(packet)
         except Exception:
             stale.append(ws)
     for ws in stale:
-        connected_websockets.discard(ws)
+        user_sockets.discard(ws)
 
 
 async def execute_tool_async(name: str, args: dict[str, Any]) -> dict[str, Any]:
@@ -159,41 +180,23 @@ async def api_clear_episodes():
     return JSONResponse(res)
 
 
+@app.get("/api/me")
+async def api_me():
+    """Returns the signed-in (IAP) user so the dashboard can show whose workspace it is."""
+    return JSONResponse({"email": current_user_email.get()})
+
+
 @app.post("/api/episodes/close-tabs")
 async def api_close_tabs(request: Request):
-    """Removes closed tab(s) from the saved episode state when closed from the Dashboard,
-    and optionally queues browser tab close actions if the extension content bridge did not already close them.
+    """Removes tab(s) closed from the Dashboard from the current user's saved episode.
+
+    The actual browser tab is closed client-side by the Chrome Extension running in the user's own browser.
     """
     body = await request.json()
     episode_id = str(body.get("episodeId", "")).strip()
     tab_ids = body.get("tabIds", [])
-    browser_tabs = body.get("browserTabs", [])
-    queue_for_extension = bool(body.get("queueForExtension", False))
-
-    if queue_for_extension and browser_tabs:
-        pending_browser_actions.append({
-            "action": "CLOSE_TABS",
-            "tabs": browser_tabs,
-        })
-
     res = remove_tabs_from_episode(episode_id, tab_ids)
     return JSONResponse(res)
-
-
-@app.get("/api/pending-tab-actions")
-async def api_get_pending_tab_actions():
-    """Returns and clears queued browser tab actions (CLOSE_TAB, CLOSE_TABS, REOPEN_TABS) for the Chrome Extension."""
-    actions = list(pending_browser_actions)
-    pending_browser_actions.clear()
-    return JSONResponse({"ok": True, "actions": actions})
-
-
-@app.post("/api/pending-tab-actions")
-async def api_post_pending_tab_action(request: Request):
-    """Queues a browser tab action (e.g., REOPEN_TABS or CLOSE_TABS) for the Chrome Extension background worker."""
-    body = await request.json()
-    pending_browser_actions.append(body)
-    return JSONResponse({"ok": True})
 
 
 async def _synthesize_assistant_wav(script_text: str) -> str | None:
@@ -410,7 +413,9 @@ USER QUESTION:
 @app.websocket("/ws")
 async def websocket_endpoint(websocket: WebSocket):
     await websocket.accept()
-    connected_websockets.add(websocket)
+    ws_user = _email_from_headers(websocket.headers)
+    current_user_email.set(ws_user)
+    connected_websockets.setdefault(ws_user, set()).add(websocket)
     print("Previously On... React client connected to Live Avatar WebSocket.")
 
     config = types.LiveConnectConfig(
@@ -552,7 +557,7 @@ async def websocket_endpoint(websocket: WebSocket):
         except Exception:
             pass
     finally:
-        connected_websockets.discard(websocket)
+        connected_websockets.get(ws_user, set()).discard(websocket)
 
 
 # Serve Chrome Extension files for easy reference/download and Static React App at /

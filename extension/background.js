@@ -1,7 +1,7 @@
 // Background Service Worker for "Previously On..." Chrome Extension
 // Executes real browser tab closing (chrome.tabs.remove) and multi-tab reopening (chrome.tabs.create)
-
-const DEFAULT_SERVER_URL = "https://previously-on-frontend-788201958704.us-central1.run.app";
+// Commands arrive only from the dashboard page open in THIS browser (via content_bridge.js),
+// so the extension can never act on another user's tabs.
 const DASHBOARD_URL_PATTERNS = [
   "https://*.run.app/*",
   "http://localhost:*/*",
@@ -54,12 +54,10 @@ async function injectBridgeIntoOpenDashboards() {
 
 chrome.runtime.onInstalled.addListener(() => {
   injectBridgeIntoOpenDashboards();
-  pollPendingServerActions();
 });
 
 chrome.runtime.onStartup.addListener(() => {
   injectBridgeIntoOpenDashboards();
-  pollPendingServerActions();
 });
 
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
@@ -71,7 +69,6 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
           files: ["content_bridge.js"],
         })
         .catch(() => {});
-      pollPendingServerActions();
     }
   }
 });
@@ -86,7 +83,6 @@ chrome.tabs.onActivated.addListener(async (activeInfo) => {
           files: ["content_bridge.js"],
         })
         .catch(() => {});
-      pollPendingServerActions();
     }
   } catch (e) {}
 });
@@ -146,17 +142,6 @@ async function findMatchingOpenTab(item, excludedTabIds = new Set()) {
           });
           if (partialTitleMatch) return partialTitleMatch;
         }
-      }
-    }
-
-    // 4. Hostname fallback match if URL or domain is provided
-    const targetHost = extractHostname(url) || domain.replace(/^www\./, "").toLowerCase();
-    if (targetHost && targetHost !== "browser" && targetHost !== "newtab") {
-      const hostMatches = candidateTabs.filter(
-        (t) => extractHostname(t.url) === targetHost
-      );
-      if (hostMatches.length > 0) {
-        return hostMatches[0];
       }
     }
   } catch (e) {}
@@ -266,40 +251,3 @@ chrome.runtime.onConnect.addListener((port) => {
     });
   }
 });
-
-async function pollPendingServerActions() {
-  try {
-    const dashTabs = await chrome.tabs.query({ url: DASHBOARD_URL_PATTERNS });
-    const origins = new Set([DEFAULT_SERVER_URL]);
-    if (dashTabs && dashTabs.length > 0) {
-      for (const dt of dashTabs) {
-        if (dt.url) {
-          try {
-            origins.add(new URL(dt.url).origin);
-          } catch (e) {}
-        }
-      }
-    } else {
-      return;
-    }
-
-    for (const origin of origins) {
-      try {
-        const resp = await fetch(`${origin}/api/pending-tab-actions`, {
-          method: "GET",
-          credentials: "include",
-        });
-        if (!resp.ok) continue;
-        const data = await resp.json();
-        if (data && Array.isArray(data.actions) && data.actions.length > 0) {
-          for (const act of data.actions) {
-            await executeBrowserAction(act);
-          }
-        }
-      } catch (e) {}
-    }
-  } catch (e) {}
-}
-
-// Poll server queue every 1.2s whenever a Dashboard tab is open
-setInterval(pollPendingServerActions, 1200);
