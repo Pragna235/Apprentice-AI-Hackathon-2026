@@ -50,6 +50,7 @@ from backend.tools import (
     update_suggested_group_tabs,
     remove_tabs_from_episode,
     save_episode_audio_cache,
+    save_scheduled_item,
     select_active_episode,
     set_checked_items,
     update_task_or_blocker_draft,
@@ -112,7 +113,7 @@ async def scope_request_to_user(request: Request, call_next):
         REQUIRE_IDENTITY
         and email == DEFAULT_USER
         and request.url.path.startswith("/api/")
-        and request.url.path != "/api/extension.zip"
+        and request.url.path not in ("/api/extension.zip", "/api/config")
     ):
         return JSONResponse(
             {"success": False, "error": "Workspace not connected. Open the dashboard from the Previously On... extension."},
@@ -255,6 +256,21 @@ async def api_clear_episodes():
     res = clear_all_episodes()
     await broadcast_json({"type": "episodes_cleared"})
     return JSONResponse(res)
+
+
+@app.get("/api/config")
+async def api_config():
+    """Public client config: the Google OAuth Client ID used for Calendar focus-block booking."""
+    return JSONResponse({"googleClientId": os.environ.get("GOOGLE_OAUTH_CLIENT_ID", "").strip()})
+
+
+@app.post("/api/episodes/{episode_id}/scheduled")
+async def api_save_scheduled(episode_id: str, request: Request):
+    """Saves a calendar focus block booked for a checklist item."""
+    body = await request.json()
+    return JSONResponse(
+        await asyncio.to_thread(save_scheduled_item, episode_id, int(body.get("index", 0)), body)
+    )
 
 
 @app.get("/api/me")

@@ -12,6 +12,7 @@
   <script src="https://unpkg.com/react-router@6.3.0/umd/react-router.development.js"></script>
   <script src="https://unpkg.com/react-router-dom@6.3.0/umd/react-router-dom.development.js"></script>
   <script src="https://unpkg.com/babel-standalone@6/babel.min.js"></script>
+  <script src="https://accounts.google.com/gsi/client" async defer></script>
   <style>
     body {
       font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
@@ -283,6 +284,67 @@
       return d.toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' });
     }
 
+    // ── GOOGLE CALENDAR FOCUS BLOCKS ─────────────────────────────────────────
+    const CALENDAR_SCOPES =
+      'https://www.googleapis.com/auth/calendar.freebusy https://www.googleapis.com/auth/calendar.events';
+    const WORK_START_HOUR = 9;
+    const WORK_END_HOUR = 18;
+    const SLOT_STEP_MIN = 15;
+
+    // Returns the search window: from shortly after now until the deadline (if any) or 5 working days.
+    function slotSearchWindow(deadline) {
+      const now = new Date();
+      const start = new Date(now.getTime() + 10 * 60000);
+      start.setSeconds(0, 0);
+      start.setMinutes(Math.ceil(start.getMinutes() / SLOT_STEP_MIN) * SLOT_STEP_MIN);
+      let end = new Date(now.getTime() + 7 * 24 * 3600000);
+      if (deadline) {
+        const dl = new Date(deadline + 'T' + String(WORK_END_HOUR).padStart(2, '0') + ':00:00');
+        if (!isNaN(dl.getTime()) && dl.getTime() > start.getTime() + 30 * 60000 && dl < end) end = dl;
+      }
+      return { start: start, end: end };
+    }
+
+    // Finds up to `count` non-overlapping free slots of `minutes` length in working hours (Mon–Fri, 9–6 local).
+    function findFreeSlots(busy, minutes, windowRange, count) {
+      const intervals = (busy || []).map((b) => ({ s: new Date(b.start).getTime(), e: new Date(b.end).getTime() }));
+      const durMs = minutes * 60000;
+      const slots = [];
+      const day = new Date(windowRange.start);
+      day.setHours(0, 0, 0, 0);
+      while (day < windowRange.end && slots.length < count) {
+        const dow = day.getDay();
+        if (dow !== 0 && dow !== 6) {
+          const dayStart = new Date(day);
+          dayStart.setHours(WORK_START_HOUR, 0, 0, 0);
+          const dayEnd = new Date(day);
+          dayEnd.setHours(WORK_END_HOUR, 0, 0, 0);
+          let cursor = Math.max(dayStart.getTime(), windowRange.start.getTime());
+          const limit = Math.min(dayEnd.getTime(), windowRange.end.getTime());
+          while (cursor + durMs <= limit && slots.length < count) {
+            const slotEnd = cursor + durMs;
+            const clash = intervals.find((iv) => iv.s < slotEnd && iv.e > cursor);
+            if (clash) {
+              const stepMs = SLOT_STEP_MIN * 60000;
+              cursor = Math.ceil(clash.e / stepMs) * stepMs;
+            } else {
+              slots.push({ start: new Date(cursor), end: new Date(slotEnd) });
+              cursor = slotEnd;
+            }
+          }
+        }
+        day.setDate(day.getDate() + 1);
+      }
+      return slots;
+    }
+
+    function formatSlot(slot) {
+      return (
+        slot.start.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' }) +
+        ' · ' + formatClock(slot.start) + '–' + formatClock(slot.end)
+      );
+    }
+
     // ── FREEZE CALENDAR: pick a date, then a freeze from that day ─────────────
     function FreezeCalendar(props) {
       const { episodes, selectedId, onSelect, onDelete, onDeleteAll } = props;
@@ -491,6 +553,16 @@
       const [userEmail, setUserEmail] = useState('');
       const [showHome, setShowHome] = useState(false);
       const [isScreenshotOpen, setIsScreenshotOpen] = useState(false);
+      const [googleClientId, setGoogleClientId] = useState('');
+      const [scheduler, setScheduler] = useState(null);
+      const calendarTokenRef = useRef(null);
+
+      useEffect(() => {
+        fetch('/api/config')
+          .then((res) => res.json())
+          .then((data) => setGoogleClientId((data && data.googleClientId) || ''))
+          .catch(() => {});
+      }, []);
       const [authError, setAuthError] = useState(false);
 
       useEffect(() => {
@@ -1095,6 +1167,146 @@
         });
       };
 
+      // ── CALENDAR: request access (popup only the first time per session) ──
+      const requestCalendarToken = (onToken, onError) => {
+        const cached = calendarTokenRef.current;
+        if (cached && cached.expiresAt > Date.now()) {
+          onToken(cached.token);
+          return;
+        }
+        if (!(window.google && window.google.accounts && window.google.accounts.oauth2)) {
+          onError('Google sign-in is still loading. Try again in a moment.');
+          return;
+        }
+        const tokenClient = window.google.accounts.oauth2.initTokenClient({
+          client_id: googleClientId,
+          scope: CALENDAR_SCOPES,
+          callback: (resp) => {
+            if (!resp || resp.error || !resp.access_token) {
+              onError('Calendar access was not granted.');
+              return;
+            }
+            calendarTokenRef.current = {
+              token: resp.access_token,
+              expiresAt: Date.now() + (Number(resp.expires_in || 3600) - 60) * 1000
+            };
+            onToken(resp.access_token);
+          },
+          error_callback: (err) => {
+            onError((err && err.message) || 'Calendar access was not granted.');
+          }
+        });
+        tokenClient.requestAccessToken();
+      };
+
+      const calendarApi = (token, path, body) =>
+        fetch('https://www.googleapis.com/calendar/v3' + path, {
+          method: 'POST',
+          headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+          body: JSON.stringify(body)
+        }).then((res) => {
+          if (res.status === 401) calendarTokenRef.current = null;
+          return res.json().then((data) => {
+            if (!res.ok) throw new Error((data && data.error && data.error.message) || 'Calendar request failed');
+            return data;
+          });
+        });
+
+      const loadFreeSlots = (token, minutes, deadline) => {
+        const range = slotSearchWindow(deadline);
+        const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+        calendarApi(token, '/freeBusy', {
+          timeMin: range.start.toISOString(),
+          timeMax: range.end.toISOString(),
+          timeZone: tz,
+          items: [{ id: 'primary' }]
+        })
+          .then((data) => {
+            const cal = (data.calendars && data.calendars.primary) || {};
+            const slots = findFreeSlots(cal.busy || [], minutes, range, 3);
+            setScheduler((prev) =>
+              prev
+                ? Object.assign({}, prev, {
+                    loading: false,
+                    slots: slots,
+                    selected: 0,
+                    error: slots.length ? '' : 'No free ' + minutes + '-minute slot found in your working hours' + (deadline ? ' before the deadline.' : ' this week.')
+                  })
+                : prev
+            );
+          })
+          .catch((err) => {
+            setScheduler((prev) => (prev ? Object.assign({}, prev, { loading: false, error: err.message }) : prev));
+          });
+      };
+
+      const openScheduler = (idx, item) => {
+        if (!activeEpisode) return;
+        const details = (activeEpisode.checklistDetails || [])[idx] || {};
+        const minutes = details.minutes || 30;
+        const deadline = details.deadline || '';
+        setScheduler({ idx: idx, item: item, minutes: minutes, deadline: deadline, slots: [], selected: 0, loading: true, error: '', booking: false });
+        requestCalendarToken(
+          (token) => loadFreeSlots(token, minutes, deadline),
+          (msg) => setScheduler((prev) => (prev ? Object.assign({}, prev, { loading: false, error: msg }) : prev))
+        );
+      };
+
+      const changeSchedulerDuration = (minutes) => {
+        if (!scheduler) return;
+        const deadline = scheduler.deadline;
+        setScheduler(Object.assign({}, scheduler, { minutes: minutes, loading: true, error: '', slots: [] }));
+        requestCalendarToken(
+          (token) => loadFreeSlots(token, minutes, deadline),
+          (msg) => setScheduler((prev) => (prev ? Object.assign({}, prev, { loading: false, error: msg }) : prev))
+        );
+      };
+
+      const confirmFocusBlock = () => {
+        if (!scheduler || !activeEpisode) return;
+        const slot = scheduler.slots[scheduler.selected];
+        if (!slot) return;
+        const epId = activeEpisode.id;
+        const idx = scheduler.idx;
+        const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+        setScheduler(Object.assign({}, scheduler, { booking: true, error: '' }));
+        requestCalendarToken(
+          (token) => {
+            calendarApi(token, '/calendars/primary/events', {
+              summary: '🎯 ' + scheduler.item,
+              description:
+                'Focus block from your Previously On… freeze "' + (activeEpisode.episodeTitle || '') + '" (' +
+                formatFreezeLabel(activeEpisode) + ').\n\nChecklist item: ' + scheduler.item + '\n\n' + window.location.origin,
+              start: { dateTime: slot.start.toISOString(), timeZone: tz },
+              end: { dateTime: slot.end.toISOString(), timeZone: tz },
+              transparency: 'opaque'
+            })
+              .then((event) => {
+                const booking = { index: idx, start: slot.start.toISOString(), end: slot.end.toISOString(), eventLink: event.htmlLink || '' };
+                setEpisodes((prev) =>
+                  prev.map((ep) => {
+                    if (ep.id !== epId) return ep;
+                    const scheduled = Object.assign({}, ep.scheduledItems || {});
+                    scheduled[String(idx)] = booking;
+                    return Object.assign({}, ep, { scheduledItems: scheduled });
+                  })
+                );
+                fetch('/api/episodes/' + encodeURIComponent(epId) + '/scheduled', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify(booking)
+                }).catch(() => {});
+                setScheduler(null);
+                setHighlightedNotice('📅 Focus block added to your calendar: ' + formatSlot(slot));
+              })
+              .catch((err) => {
+                setScheduler((prev) => (prev ? Object.assign({}, prev, { booking: false, error: err.message }) : prev));
+              });
+          },
+          (msg) => setScheduler((prev) => (prev ? Object.assign({}, prev, { booking: false, error: msg }) : prev))
+        );
+      };
+
       // Home = leave the current freeze and see all past freezes (nothing is deleted)
       const handleGoHome = () => {
         stopAudioPlayback();
@@ -1274,6 +1486,94 @@
                     className="px-3 py-1.5 rounded-xl bg-white hover:bg-[#F1F3F4] border border-[#DADCE0] text-xs font-bold text-[#3C4043]"
                   >
                     Refresh Page
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Calendar focus-block booking */}
+          {scheduler && (
+            <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-6" onClick={() => setScheduler(null)}>
+              <div className="bg-white rounded-2xl shadow-xl w-full max-w-md p-5 space-y-4" onClick={(e) => e.stopPropagation()}>
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <div className="flex items-center space-x-2">
+                      <span className="material-symbols-outlined text-[#1A73E8]">calendar_add_on</span>
+                      <h2 className="text-sm font-extrabold text-[#202124]">Block focus time</h2>
+                    </div>
+                    <p className="text-xs text-[#3C4043] mt-1">{scheduler.item}</p>
+                    {scheduler.deadline && (
+                      <p className="text-[11px] text-[#B06000] mt-1">⏰ Deadline spotted: {scheduler.deadline}</p>
+                    )}
+                  </div>
+                  <button onClick={() => setScheduler(null)} className="w-7 h-7 rounded-full hover:bg-[#F1F3F4] flex items-center justify-center">
+                    <span className="material-symbols-outlined text-base text-[#5F6368]">close</span>
+                  </button>
+                </div>
+
+                <div>
+                  <span className="text-[11px] font-extrabold uppercase text-[#5F6368] block mb-1.5">How long?</span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {[15, 30, 45, 60, 90, 120].map((m) => (
+                      <button
+                        key={m}
+                        onClick={() => changeSchedulerDuration(m)}
+                        disabled={scheduler.loading || scheduler.booking}
+                        className={`px-2.5 py-1 rounded-lg text-xs font-bold border ${
+                          scheduler.minutes === m
+                            ? 'bg-[#1A73E8] border-[#1A73E8] text-white'
+                            : 'bg-white border-[#DADCE0] text-[#3C4043] hover:bg-[#F1F3F4]'
+                        }`}
+                      >
+                        {m < 60 ? m + 'm' : m / 60 + 'h'}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div>
+                  <span className="text-[11px] font-extrabold uppercase text-[#5F6368] block mb-1.5">Free slots in your calendar</span>
+                  {scheduler.loading ? (
+                    <div className="flex items-center space-x-2 text-xs text-[#5F6368] py-3">
+                      <span className="material-symbols-outlined text-[#1A73E8] animate-spin text-base">progress_activity</span>
+                      <span>Checking your calendar…</span>
+                    </div>
+                  ) : (
+                    <div className="space-y-1.5">
+                      {scheduler.slots.map((slot, i) => (
+                        <button
+                          key={i}
+                          onClick={() => setScheduler(Object.assign({}, scheduler, { selected: i }))}
+                          className={`w-full text-left px-3 py-2 rounded-xl border text-xs font-bold flex items-center justify-between ${
+                            scheduler.selected === i
+                              ? 'border-[#1A73E8] bg-[#E8F0FE] text-[#174EA6]'
+                              : 'border-[#E8EAED] text-[#202124] hover:border-[#8AB4F8]'
+                          }`}
+                        >
+                          <span>{formatSlot(slot)}</span>
+                          {i === 0 && <span className="text-[10px] font-bold text-[#137333]">Earliest free</span>}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  {scheduler.error && <p className="text-[11px] text-[#C5221F] mt-2">{scheduler.error}</p>}
+                </div>
+
+                <div className="flex items-center justify-end space-x-2 pt-1">
+                  <button
+                    onClick={() => setScheduler(null)}
+                    className="px-3 py-2 rounded-xl bg-white hover:bg-[#F1F3F4] border border-[#DADCE0] text-xs font-bold text-[#3C4043]"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    onClick={confirmFocusBlock}
+                    disabled={scheduler.loading || scheduler.booking || !scheduler.slots.length}
+                    className="px-4 py-2 rounded-xl bg-[#1A73E8] hover:bg-[#1557B0] text-white text-xs font-bold disabled:opacity-40 flex items-center space-x-1"
+                  >
+                    <span className="material-symbols-outlined text-sm">event_available</span>
+                    <span>{scheduler.booking ? 'Booking…' : 'Confirm & add to Calendar'}</span>
                   </button>
                 </div>
               </div>
@@ -1807,7 +2107,41 @@
                               onChange={() => {}}
                               className="accent-[#1E8E3E] rounded mt-0.5 shrink-0"
                             />
-                            <span className="leading-snug font-medium">{item}</span>
+                            <span className="leading-snug font-medium flex-1">{item}</span>
+                            {googleClientId && (() => {
+                              const booked = (activeEpisode.scheduledItems || {})[String(idx)];
+                              const est = ((activeEpisode.checklistDetails || [])[idx] || {}).minutes;
+                              if (booked && booked.start) {
+                                return (
+                                  <a
+                                    href={booked.eventLink || 'https://calendar.google.com'}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    onClick={(e) => e.stopPropagation()}
+                                    className="shrink-0 no-underline px-2 py-1 rounded-lg bg-[#E6F4EA] text-[#137333] text-[10px] font-bold flex items-center space-x-1"
+                                    title="Open in Google Calendar"
+                                    style={{ textDecoration: 'none' }}
+                                  >
+                                    <span className="material-symbols-outlined text-xs">event_available</span>
+                                    <span>{formatSlot({ start: new Date(booked.start), end: new Date(booked.end) })}</span>
+                                  </a>
+                                );
+                              }
+                              if (done) return null;
+                              return (
+                                <button
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    openScheduler(idx, item);
+                                  }}
+                                  className="shrink-0 px-2 py-1 rounded-lg bg-white hover:bg-[#E8F0FE] border border-[#DADCE0] text-[#1A73E8] text-[10px] font-bold flex items-center space-x-1"
+                                  title="Find a free slot in your calendar for this"
+                                >
+                                  <span className="material-symbols-outlined text-xs">calendar_add_on</span>
+                                  <span>Block time{est ? ' · ~' + est + 'm' : ''}</span>
+                                </button>
+                              );
+                            })()}
                           </div>
                         );
                       })}

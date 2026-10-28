@@ -382,6 +382,21 @@ CHECKPOINT_RESPONSE_SCHEMA = {
                 "required": ["name", "color", "reason", "tabIds"],
             },
         },
+        "checklistDetails": {
+            "type": "ARRAY",
+            "description": "One entry per firstFiveMinutesChecklist item, same order: realistic focus time needed and any hard deadline.",
+            "items": {
+                "type": "OBJECT",
+                "properties": {
+                    "minutes": {"type": "INTEGER", "description": "Realistic focus time in minutes (15-180)."},
+                    "deadline": {
+                        "type": "STRING",
+                        "description": "Hard deadline as YYYY-MM-DD if one is visible in the tabs, else empty string.",
+                    },
+                },
+                "required": ["minutes", "deadline"],
+            },
+        },
         "firstFiveMinutesChecklist": {
             "type": "ARRAY",
             "description": "3 to 4 concrete, high-priority 'Things To Be Done' checklist items (max 12 words each) naming the exact task/tab to finish and any deadline.",
@@ -395,6 +410,7 @@ CHECKPOINT_RESPONSE_SCHEMA = {
         "triagedTabs",
         "suggestedGroups",
         "firstFiveMinutesChecklist",
+        "checklistDetails",
     ],
 }
 
@@ -405,6 +421,38 @@ def _extract_domain(url: str) -> str:
         return parsed.netloc or url
     except Exception:
         return url
+
+
+def _clean_checklist_details(raw: Any) -> list[dict[str, Any]]:
+    """Normalizes the AI's per-checklist-item time estimates and deadlines."""
+    cleaned = []
+    for d in (raw or [])[:4]:
+        try:
+            minutes = int(d.get("minutes") or 30)
+        except (TypeError, ValueError):
+            minutes = 30
+        minutes = max(15, min(180, int(round(minutes / 15.0)) * 15 or 15))
+        deadline = str(d.get("deadline") or "").strip()
+        if not re.match(r"^\d{4}-\d{2}-\d{2}$", deadline):
+            deadline = ""
+        cleaned.append({"minutes": minutes, "deadline": deadline})
+    return cleaned
+
+
+def save_scheduled_item(episode_id: str, index: int, booking: dict[str, Any]) -> dict[str, Any]:
+    """Remembers the calendar focus block booked for a checklist item."""
+    ep = get_episode(episode_id)
+    if not ep:
+        return {"success": False, "error": "Episode not found"}
+    scheduled = ep.get("scheduledItems") or {}
+    scheduled[str(int(index))] = {
+        "start": str(booking.get("start") or ""),
+        "end": str(booking.get("end") or ""),
+        "eventLink": str(booking.get("eventLink") or ""),
+    }
+    ep["scheduledItems"] = scheduled
+    _write_json(_episode_key(episode_id), ep)
+    return {"success": True, "scheduledItems": scheduled}
 
 
 CHROME_GROUP_COLORS = ("grey", "blue", "red", "yellow", "green", "pink", "purple", "cyan", "orange")
@@ -709,6 +757,7 @@ STRICT RULES:
             }
             for g in (sanitized.get("tabGroups") or [])
         ],
+        "checklistDetails": _clean_checklist_details((ai_result or {}).get("checklistDetails")),
         "suggestedGroups": _clean_suggested_groups((ai_result or {}).get("suggestedGroups"), enriched_tabs),
         "screenshotDataUrl": screenshot_data_url,
         "screenshotError": str(sanitized.get("screenshotError") or "")[:200],
