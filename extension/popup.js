@@ -284,11 +284,21 @@ async function freezeCurrentWindow() {
 
     statusEl.textContent = "2/3 Capturing active window visual snapshot...";
     let screenshotDataUrl = "";
-    try {
-      // JPEG keeps the snapshot small enough to load instantly on the dashboard
-      screenshotDataUrl = await chrome.tabs.captureVisibleTab(currentWindowId, { format: "jpeg", quality: 70 });
-    } catch (e) {
-      console.warn("captureVisibleTab notice:", e);
+    let screenshotError = "";
+    // JPEG keeps the snapshot small; fall back to PNG, then retry once (Chrome rate-limits captures)
+    const attempts = [
+      { format: "jpeg", quality: 70 },
+      { format: "png" },
+      { format: "jpeg", quality: 70 },
+    ];
+    for (let i = 0; i < attempts.length && !screenshotDataUrl; i++) {
+      try {
+        if (i === 2) await new Promise((r) => setTimeout(r, 600));
+        screenshotDataUrl = await chrome.tabs.captureVisibleTab(currentWindowId, attempts[i]);
+      } catch (e) {
+        screenshotError = (e && e.message) || String(e);
+        console.warn("captureVisibleTab notice:", screenshotError);
+      }
     }
 
     statusEl.textContent = `3/3 Google ADK Agents analyzing ${enrichedTabs.length} real tabs...`;
@@ -316,6 +326,7 @@ async function freezeCurrentWindow() {
           ...g,
           tabCount: enrichedTabs.filter((t) => t.groupId === g.id).length,
         })),
+        screenshotError: screenshotDataUrl ? "" : screenshotError,
         screenshotTabTitle: (currentTabs.find((t) => t.active) || {}).title || "",
         screenshotTabUrl: (currentTabs.find((t) => t.active) || {}).url || "",
       }),

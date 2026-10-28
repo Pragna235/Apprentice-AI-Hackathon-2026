@@ -698,6 +698,7 @@ STRICT RULES:
         ],
         "suggestedGroups": _clean_suggested_groups((ai_result or {}).get("suggestedGroups"), enriched_tabs),
         "screenshotDataUrl": screenshot_data_url,
+        "screenshotError": str(sanitized.get("screenshotError") or "")[:200],
         "screenshotTabTitle": str(sanitized.get("screenshotTabTitle") or (active_tab or {}).get("title", ""))[:200],
         "privacyReport": privacy_report,
     }

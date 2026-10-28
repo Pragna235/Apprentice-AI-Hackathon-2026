@@ -1233,7 +1233,7 @@
                   <div className="text-xs text-[#3C4043]">
                     <strong className="text-[#B06000]">Extension not connected to this page.</strong>{' '}
                     Close and Reopen can't control your real Chrome tabs until it is. Download the latest
-                    extension (v1.7.0), reload it in <code>chrome://extensions</code>, then refresh this page.
+                    extension (v1.7.1), reload it in <code>chrome://extensions</code>, then refresh this page.
                   </div>
                 </div>
                 <div className="flex items-center space-x-2">
@@ -1242,7 +1242,7 @@
                     download="previously-on-extension.zip"
                     className="px-3 py-1.5 rounded-xl bg-[#1A73E8] hover:bg-[#1557B0] text-white text-xs font-bold"
                   >
-                    Download v1.7.0
+                    Download v1.7.1
                   </a>
                   <button
                     onClick={() => window.location.reload()}
@@ -1482,6 +1482,23 @@
                    ════════════════════════════════════════════════════════════════ */}
                 <div className="lg:col-span-7 space-y-5">
                   {/* ── SNAPSHOT: the screen that was open at freeze time ── */}
+                  {!(activeEpisode.screenshotDataUrl && activeEpisode.screenshotDataUrl.indexOf('data:image') === 0) && (
+                    <div className="bg-white border border-[#DADCE0] rounded-2xl p-3 shadow-sm">
+                      <div className="flex items-center space-x-2 mb-2 px-1">
+                        <span className="material-symbols-outlined text-[#5F6368] text-base">no_photography</span>
+                        <span className="text-xs font-extrabold text-[#202124] shrink-0">Your screen when you froze</span>
+                        {activeEpisode.screenshotTabTitle && (
+                          <span className="text-[11px] text-[#5F6368] truncate">• {activeEpisode.screenshotTabTitle}</span>
+                        )}
+                      </div>
+                      <div className="h-24 rounded-xl border border-dashed border-[#DADCE0] bg-[#F8F9FA] flex items-center justify-center px-4 text-center">
+                        <span className="text-[11px] text-[#5F6368]">
+                          Chrome didn't allow a screenshot of this page (common on internal or restricted sites), so only the tab title was saved.
+                        </span>
+                      </div>
+                    </div>
+                  )}
+
                   {activeEpisode.screenshotDataUrl && activeEpisode.screenshotDataUrl.indexOf('data:image') === 0 && (
                     <div className="bg-white border border-[#DADCE0] rounded-2xl p-3 shadow-sm">
                       <div className="flex items-center justify-between mb-2 px-1">
@@ -1511,111 +1528,6 @@
                           <span>View full size</span>
                         </span>
                       </button>
-                    </div>
-                  )}
-
-                  {/* ── TAB GROUPS: existing groups + AI-suggested groups ── */}
-                  {((activeEpisode.existingGroups || []).length > 0 || (activeEpisode.suggestedGroups || []).length > 0) && (
-                    <div className="bg-white border border-[#DADCE0] rounded-2xl p-4 shadow-sm space-y-3">
-                      {(() => {
-                        const tabsById = {};
-                        allTabs.forEach((t) => {
-                          tabsById[t.id] = t;
-                        });
-                        const pending = (activeEpisode.suggestedGroups || []).filter((g) => !g.applied);
-                        return (
-                          <div className="space-y-3">
-                            <div className="flex items-center justify-between gap-2">
-                              <div className="flex items-center space-x-2">
-                                <span className="material-symbols-outlined text-[#1A73E8] text-base">tab_group</span>
-                                <h2 className="text-sm font-extrabold text-[#202124]">Tab Groups</h2>
-                              </div>
-                              {pending.length > 1 && (
-                                <button
-                                  onClick={() => handleApplyGroups(pending)}
-                                  className="px-3 py-1.5 rounded-xl bg-[#1A73E8] hover:bg-[#1557B0] text-white text-xs font-bold flex items-center space-x-1 shadow-sm"
-                                >
-                                  <span className="material-symbols-outlined text-sm">auto_awesome</span>
-                                  <span>Proceed to Group All ({pending.length})</span>
-                                </button>
-                              )}
-                            </div>
-
-                            {(activeEpisode.existingGroups || []).length > 0 && (
-                              <div className="flex flex-wrap items-center gap-1.5">
-                                <span className="text-[11px] text-[#5F6368] mr-1">Your groups:</span>
-                                {(activeEpisode.existingGroups || []).map((g, i) => (
-                                  <span
-                                    key={'eg' + i}
-                                    className="text-[11px] font-bold px-2 py-0.5 rounded-md text-white"
-                                    style={{ backgroundColor: groupColor(g.color) }}
-                                  >
-                                    {g.title} · {(g.tabIds || []).length}
-                                  </span>
-                                ))}
-                              </div>
-                            )}
-
-                            {(activeEpisode.suggestedGroups || []).length > 0 && (
-                              <div className="space-y-2">
-                                <p className="text-[11px] text-[#5F6368]">
-                                  I sorted your loose tabs into these groups. Review them, then group them in Chrome with one click.
-                                </p>
-                                {(activeEpisode.suggestedGroups || []).map((g) => {
-                                  const groupTabs = (g.tabIds || []).map((tid) => tabsById[tid]).filter(Boolean);
-                                  return (
-                                    <div
-                                      key={g.id}
-                                      className="rounded-xl border border-[#E8EAED] p-2.5"
-                                      style={{ borderLeft: '4px solid ' + groupColor(g.color) }}
-                                    >
-                                      <div className="flex items-center justify-between gap-2">
-                                        <div className="min-w-0">
-                                          <div className="flex items-center gap-2">
-                                            <span className="text-xs font-extrabold" style={{ color: groupColor(g.color) }}>
-                                              {g.name}
-                                            </span>
-                                            <span className="text-[10px] text-[#5F6368]">{groupTabs.length} tabs</span>
-                                          </div>
-                                          {g.reason && <p className="text-[11px] text-[#5F6368] truncate">{g.reason}</p>}
-                                        </div>
-                                        {g.applied ? (
-                                          <span className="text-[11px] font-bold text-[#137333] flex items-center space-x-1 shrink-0">
-                                            <span className="material-symbols-outlined text-sm">check_circle</span>
-                                            <span>Grouped</span>
-                                          </span>
-                                        ) : (
-                                          <button
-                                            onClick={() => handleApplyGroups([g])}
-                                            disabled={groupTabs.length < 2}
-                                            className="px-2.5 py-1 rounded-lg bg-[#E8F0FE] hover:bg-[#D2E3FC] text-[#1A73E8] text-[11px] font-bold shrink-0 disabled:opacity-40"
-                                          >
-                                            Proceed to Group
-                                          </button>
-                                        )}
-                                      </div>
-                                      <div className="flex flex-wrap gap-1 mt-1.5">
-                                        {groupTabs.slice(0, 5).map((t) => (
-                                          <span
-                                            key={t.id}
-                                            className="text-[10px] px-1.5 py-0.5 rounded bg-[#F1F3F4] text-[#3C4043] truncate max-w-[180px]"
-                                            title={t.title}
-                                          >
-                                            {t.title}
-                                          </span>
-                                        ))}
-                                        {groupTabs.length > 5 && (
-                                          <span className="text-[10px] px-1.5 py-0.5 text-[#5F6368]">+{groupTabs.length - 5} more</span>
-                                        )}
-                                      </div>
-                                    </div>
-                                  );
-                                })}
-                              </div>
-                            )}
-                          </div>
-                        );
-                      })()}
                     </div>
                   )}
 
@@ -1907,6 +1819,111 @@
                       </div>
                     </div>
                   </div>
+
+                  {/* ── TAB GROUPS: existing groups + AI-suggested groups ── */}
+                  {((activeEpisode.existingGroups || []).length > 0 || (activeEpisode.suggestedGroups || []).length > 0) && (
+                    <div className="bg-white border border-[#DADCE0] rounded-2xl p-4 shadow-sm space-y-3">
+                      {(() => {
+                        const tabsById = {};
+                        allTabs.forEach((t) => {
+                          tabsById[t.id] = t;
+                        });
+                        const pending = (activeEpisode.suggestedGroups || []).filter((g) => !g.applied);
+                        return (
+                          <div className="space-y-3">
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="flex items-center space-x-2">
+                                <span className="material-symbols-outlined text-[#1A73E8] text-base">tab_group</span>
+                                <h2 className="text-sm font-extrabold text-[#202124]">Tab Groups</h2>
+                              </div>
+                              {pending.length > 1 && (
+                                <button
+                                  onClick={() => handleApplyGroups(pending)}
+                                  className="px-3 py-1.5 rounded-xl bg-[#1A73E8] hover:bg-[#1557B0] text-white text-xs font-bold flex items-center space-x-1 shadow-sm"
+                                >
+                                  <span className="material-symbols-outlined text-sm">auto_awesome</span>
+                                  <span>Proceed to Group All ({pending.length})</span>
+                                </button>
+                              )}
+                            </div>
+
+                            {(activeEpisode.existingGroups || []).length > 0 && (
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="text-[11px] text-[#5F6368] mr-1">Your groups:</span>
+                                {(activeEpisode.existingGroups || []).map((g, i) => (
+                                  <span
+                                    key={'eg' + i}
+                                    className="text-[11px] font-bold px-2 py-0.5 rounded-md text-white"
+                                    style={{ backgroundColor: groupColor(g.color) }}
+                                  >
+                                    {g.title} · {(g.tabIds || []).length}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+
+                            {(activeEpisode.suggestedGroups || []).length > 0 && (
+                              <div className="space-y-2">
+                                <p className="text-[11px] text-[#5F6368]">
+                                  I sorted your loose tabs into these groups. Review them, then group them in Chrome with one click.
+                                </p>
+                                {(activeEpisode.suggestedGroups || []).map((g) => {
+                                  const groupTabs = (g.tabIds || []).map((tid) => tabsById[tid]).filter(Boolean);
+                                  return (
+                                    <div
+                                      key={g.id}
+                                      className="rounded-xl border border-[#E8EAED] p-2.5"
+                                      style={{ borderLeft: '4px solid ' + groupColor(g.color) }}
+                                    >
+                                      <div className="flex items-center justify-between gap-2">
+                                        <div className="min-w-0">
+                                          <div className="flex items-center gap-2">
+                                            <span className="text-xs font-extrabold" style={{ color: groupColor(g.color) }}>
+                                              {g.name}
+                                            </span>
+                                            <span className="text-[10px] text-[#5F6368]">{groupTabs.length} tabs</span>
+                                          </div>
+                                          {g.reason && <p className="text-[11px] text-[#5F6368] truncate">{g.reason}</p>}
+                                        </div>
+                                        {g.applied ? (
+                                          <span className="text-[11px] font-bold text-[#137333] flex items-center space-x-1 shrink-0">
+                                            <span className="material-symbols-outlined text-sm">check_circle</span>
+                                            <span>Grouped</span>
+                                          </span>
+                                        ) : (
+                                          <button
+                                            onClick={() => handleApplyGroups([g])}
+                                            disabled={groupTabs.length < 2}
+                                            className="px-2.5 py-1 rounded-lg bg-[#E8F0FE] hover:bg-[#D2E3FC] text-[#1A73E8] text-[11px] font-bold shrink-0 disabled:opacity-40"
+                                          >
+                                            Proceed to Group
+                                          </button>
+                                        )}
+                                      </div>
+                                      <div className="flex flex-wrap gap-1 mt-1.5">
+                                        {groupTabs.slice(0, 5).map((t) => (
+                                          <span
+                                            key={t.id}
+                                            className="text-[10px] px-1.5 py-0.5 rounded bg-[#F1F3F4] text-[#3C4043] truncate max-w-[180px]"
+                                            title={t.title}
+                                          >
+                                            {t.title}
+                                          </span>
+                                        ))}
+                                        {groupTabs.length > 5 && (
+                                          <span className="text-[10px] px-1.5 py-0.5 text-[#5F6368]">+{groupTabs.length - 5} more</span>
+                                        )}
+                                      </div>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })()}
+                    </div>
+                  )}
                 </div>
               </div>
             </main>
