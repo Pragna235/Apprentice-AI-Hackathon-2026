@@ -224,6 +224,35 @@ async function freezeCurrentWindow() {
       }
     } catch (e) {}
 
+    // Read every tab's page content in parallel, with a short per-tab timeout. Sleeping/discarded
+    // tabs (Memory Saver, collapsed groups) or slow-loading pages can make executeScript hang, which
+    // used to stall step 1 for minutes. Those tabs simply fall back to title + URL.
+    const DOM_TIMEOUT_MS = 2500;
+    let domDone = 0;
+    const withTimeout = (promise, ms) =>
+      Promise.race([promise, new Promise((resolve) => setTimeout(() => resolve(null), ms))]);
+    const domResults = await Promise.all(
+      currentTabs.map(async (tab) => {
+        let result = null;
+        const readable =
+          tab.url && (tab.url.startsWith("http://") || tab.url.startsWith("https://")) && !tab.discarded && !tab.frozen;
+        if (readable) {
+          try {
+            const results = await withTimeout(
+              chrome.scripting.executeScript({ target: { tabId: tab.id }, func: extractTabDOMState }),
+              DOM_TIMEOUT_MS
+            );
+            if (results && results[0] && results[0].result) result = results[0].result;
+          } catch (err) {
+            // Cross-origin, restricted or policy-blocked tab; keep tab metadata
+          }
+        }
+        domDone++;
+        statusEl.textContent = `1/3 Reading live DOM & context: ${domDone}/${currentTabs.length} tabs...`;
+        return result;
+      })
+    );
+
     for (let i = 0; i < currentTabs.length; i++) {
       const tab = currentTabs[i];
       let domState = {
@@ -238,19 +267,7 @@ async function freezeCurrentWindow() {
         domAccessible: false,
       };
 
-      if (tab.url && (tab.url.startsWith("http://") || tab.url.startsWith("https://"))) {
-        try {
-          const results = await chrome.scripting.executeScript({
-            target: { tabId: tab.id },
-            func: extractTabDOMState,
-          });
-          if (results && results[0] && results[0].result) {
-            domState = results[0].result;
-          }
-        } catch (err) {
-          // Cross-origin or restricted tab; keep tab metadata
-        }
-      }
+      if (domResults[i]) domState = domResults[i];
 
       const deltaSec = tab.lastAccessed
         ? Math.max(0, Math.round((Date.now() - tab.lastAccessed) / 1000))
