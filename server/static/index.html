@@ -67,6 +67,22 @@
       }
     })();
 
+    // The extension may re-open an already-open dashboard tab with a new #ws=… (e.g. after the
+    // extension is reinstalled and gets a new workspace). A hash-only change does not reload the
+    // page, so pick up the new workspace and reload to load its freezes.
+    window.addEventListener('hashchange', function () {
+      var m = (window.location.hash || '').match(/ws=([A-Za-z0-9-]+)/);
+      if (!m) return;
+      try {
+        localStorage.setItem(WORKSPACE_STORAGE_KEY, m[1]);
+      } catch (e) {}
+      if (m[1] !== WORKSPACE_ID) {
+        window.location.reload();
+      } else {
+        window.history.replaceState(null, '', window.location.pathname + window.location.search);
+      }
+    });
+
     const originalFetch = window.fetch.bind(window);
     window.fetch = function (url, options) {
       if (typeof url === 'string' && url.indexOf('/api/') === 0 && WORKSPACE_ID) {
