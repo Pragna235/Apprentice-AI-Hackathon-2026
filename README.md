@@ -5,5 +5,7 @@
 
 - Submission Video link - https://drive.google.com/file/d/19ss9m8WDAWsKyWgaHU4BSMC0mlnCYBVk/view?usp=sharing
 
+- Dummy tabs demo for the video - https://previously-on-frontend-788201958704.us-central1.run.app/demo-tabs.html
+
 - Refer `Follow me. md` for playbook instructions
 
