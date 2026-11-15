@@ -124,7 +124,13 @@
 
       const hasBridgeAttr =
         document.documentElement.getAttribute('data-previously-on-extension') === 'active';
-      const timeoutMs = hasBridgeAttr ? 1800 : 750;
+      // Batch actions (closing / reopening / grouping many tabs) take longer in Chrome; give them
+      // time proportional to the number of tabs so a slow-but-successful reply isn't treated as a failure.
+      const batchSize =
+        (payload && payload.tabs && payload.tabs.length) ||
+        (payload && payload.groups && payload.groups.reduce(function (n, g) { return n + ((g.tabs && g.tabs.length) || 0); }, 0)) ||
+        0;
+      const timeoutMs = hasBridgeAttr ? Math.min(30000, 1800 + batchSize * 600) : 750;
 
       setTimeout(() => {
         if (!handled) {
